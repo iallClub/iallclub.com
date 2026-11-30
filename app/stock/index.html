@@ -1597,10 +1597,12 @@
           <button class="btn btn-cyan" onclick="pedAbrirImport()">⬆ Importar OP (Excel)</button>
           <button class="btn btn-green" onclick="pedAbrirNueva()">+ Nueva OP</button>
           <button class="btn" style="border:1px solid var(--cyan);color:var(--cyan)" onclick="pedAbrirPicking()">🧭 Preparar pedidos</button>
+          <button class="btn" style="border:1px solid var(--green);color:var(--green)" onclick="pedOKAbrir()">📷 Escanear QR OP</button>
+          <button class="btn" style="border:1px solid #f97316;color:#f97316" onclick="pedTareasDPAbrir()">🔎 Buscar en DP</button>
           <button class="btn btn-ghost" onclick="depGestorAbrir()" title="Depósitos internos (destinos de las OP)">🏬 Depósitos</button>
         </div>
       </div>
-      <div id="ped-kanban" style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;align-items:start">
+      <div id="ped-kanban" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;align-items:start">
         <div class="ped-col" data-estado="pendiente">
           <div class="ped-col-head" style="border-top:3px solid var(--yellow)">Pendientes <span id="ped-c-pendiente" class="ped-count">0</span></div>
           <div id="ped-list-pendiente" class="ped-col-body"></div>
@@ -1608,6 +1610,10 @@
         <div class="ped-col" data-estado="proceso">
           <div class="ped-col-head" style="border-top:3px solid var(--cyan)">En Proceso <span id="ped-c-proceso" class="ped-count">0</span></div>
           <div id="ped-list-proceso" class="ped-col-body"></div>
+        </div>
+        <div class="ped-col" data-estado="mp">
+          <div class="ped-col-head" style="border-top:3px solid #f97316">Mercadería en Producción <span id="ped-c-mp" class="ped-count">0</span></div>
+          <div id="ped-list-mp" class="ped-col-body"></div>
         </div>
         <div class="ped-col" data-estado="finalizado">
           <div class="ped-col-head" style="border-top:3px solid var(--green)">Finalizados <span id="ped-c-finalizado" class="ped-count">0</span></div>
@@ -2002,7 +2008,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-11-17b';
+const BUILD = '2026-11-29c';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -6262,7 +6268,7 @@ renderAll();
 
 <!-- ═══ #4/#5 MODAL: Preparar pedidos (picking optimizado + staging) ═══ -->
 <div class="modal-overlay" id="ped-picking-modal">
-  <div class="modal" id="ped-picking-box" style="max-width:720px">
+  <div class="modal" id="ped-picking-box" style="width:min(720px,96vw);max-width:96vw">
     <div class="modal-header"><h3>🧭 Preparar pedidos — ruta de picking</h3><span class="modal-close" onclick="closeM('ped-picking-modal')">✕</span></div>
     <div id="ped-picking-step1">
       <div style="font-size:12px;color:var(--text2);margin-bottom:10px">Elegí las OP a preparar. Se consolidan los ítems y se ordena el recorrido por cercanía en el mapa.</div>
@@ -6288,7 +6294,78 @@ renderAll();
   </div>
 </div>
 
-<!-- ═══ MODAL: Elegir posición de staging (U1.1 … U22.1) ═══ -->
+<!-- ═══ MODAL: QR de OP (2026-11-29) ═══ -->
+<div class="modal-overlay" id="ped-qr-modal">
+  <div class="modal" style="max-width:360px;text-align:center">
+    <div class="modal-header"><h3>🔳 QR de la OP</h3><span class="modal-close" onclick="closeM('ped-qr-modal')">✕</span></div>
+    <div id="ped-qr-body"></div>
+    <div style="display:flex;gap:10px;margin-top:14px">
+      <button class="btn btn-cyan" style="flex:1" onclick="pedQRImprimir()">🖨 Imprimir</button>
+      <button class="btn btn-ghost" onclick="closeM('ped-qr-modal')">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Escanear QR para dar OK a la OP (Producción) ═══ -->
+<div class="modal-overlay" id="ped-ok-modal">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-header"><h3>📷 Escanear QR de OP</h3><span class="modal-close" onclick="pedOKCerrar()">✕</span></div>
+    <div id="ped-ok-scanner" style="display:none;text-align:center;margin:8px 0">
+      <div style="font-size:13px;color:var(--cyan);margin-bottom:6px">Apuntá al QR de la OP…</div>
+      <div class="scanner-wrap" style="margin:8px auto">
+        <video id="ped-ok-video" autoplay playsinline></video>
+        <div class="scanner-line"></div>
+        <div class="scanner-overlay"></div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <input id="ped-ok-manual" placeholder="o escribí el N° de OP" style="flex:1" onkeydown="if(event.key==='Enter')pedOKBuscar()">
+      <button class="btn btn-ghost" onclick="pedOKBuscar()">Buscar</button>
+    </div>
+    <div id="ped-ok-body"></div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Elegir posición en Depósito Producción (T1.1 … U20.1) ═══ -->
+<div class="modal-overlay" id="ped-dp-modal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3>📦 Posición en Depósito Producción</h3><span class="modal-close" onclick="pedDPCancelar()">✕</span></div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:14px">
+      Elegí la posición del DP donde queda la OP. Las ocupadas por otra OP aparecen en rojo; igual se pueden usar, con confirmación.
+    </div>
+    <div id="ped-dp-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:8px;max-height:340px;overflow-y:auto"></div>
+    <div style="display:flex;margin-top:14px">
+      <button class="btn btn-ghost" style="flex:1" onclick="pedDPCancelar()">Cancelar</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Mercadería en Producción · sobrante → posición del DP (2026-11-29) ═══ -->
+<div class="modal-overlay" id="ped-mp-modal">
+  <div class="modal" style="max-width:620px">
+    <div class="modal-header"><h3 id="ped-mp-title">Mercadería en Producción</h3><span class="modal-close" onclick="closeM('ped-mp-modal')">✕</span></div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Ítems de la OP:</div>
+    <div id="ped-mp-items" style="margin-bottom:12px"></div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Sobrante contado (lo que no se usó en la línea), con su posición en el DP (T1.1–T20.1 / U1.1–U20.1):</div>
+    <div style="display:grid;grid-template-columns:2fr 0.8fr 0.9fr 1fr 1fr;gap:6px;font-size:11px;color:var(--text2);margin-bottom:4px"><span>Ítem</span><span>Cantidad</span><span>Posición</span><span>Lote</span><span>Vto.</span></div>
+    <div id="ped-mp-rows"></div>
+    <button class="btn btn-ghost" style="margin:6px 0 12px" onclick="pedMPAgregarFila()">+ Otra ubicación</button>
+    <div style="display:flex;gap:10px">
+      <button class="btn btn-ghost" style="flex:1" onclick="closeM('ped-mp-modal')">Cancelar</button>
+      <button class="btn btn-green" style="flex:1" onclick="pedMPConfirmar()">✓ Ubicar en DP</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Tareas de búsqueda en DP (OP nuevas con stock en DP) ═══ -->
+<div class="modal-overlay" id="ped-tareas-dp-modal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3>🔎 Buscar en DP</h3><span class="modal-close" onclick="closeM('ped-tareas-dp-modal')">✕</span></div>
+    <div id="ped-tareas-dp-body"></div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Elegir posición de staging (AC/AD/AE) ═══ -->
 <div class="modal-overlay" id="ped-staging-modal">
   <div class="modal" style="max-width:560px">
     <div class="modal-header"><h3>📍 Posición de staging</h3><span class="modal-close" onclick="closeM('ped-staging-modal')">✕</span></div>
@@ -6725,7 +6802,11 @@ function lomParsePos(posRaw) {
 // Definición de zonas reservadas por rango. Para "expandir" una zona en el futuro,
 // se amplía acá el rango de pos/nivel — sin tocar nada más.
 const LOM_ZONAS_RESERVADAS = [
-  { zona:'Staging',    rack:'U', pos:[1,22], nivel:[1,1]  },   // U1.1 … U22.1 (solo piso)
+  { zona:'Staging',    rack:'AC', pos:[1,11], nivel:[1,1] },   // AC1.1 … AC11.1 (solo piso)
+  { zona:'Staging',    rack:'AD', pos:[1,11], nivel:[1,1] },   // AD1.1 … AD11.1
+  { zona:'Staging',    rack:'AE', pos:[1,11], nivel:[1,1] },   // AE1.1 … AE11.1
+  { zona:'DP',         rack:'T', pos:[1,20], nivel:[1,1]  },   // T1.1 … T20.1 (Depósito Producción)
+  { zona:'DP',         rack:'U', pos:[1,20], nivel:[1,1]  },   // U1.1 … U20.1 (Depósito Producción)
   { zona:'Devolución', rack:'A', pos:[1,4],  nivel:[1,5]  },   // A1.1 … A4.5  (expandible)
   { zona:'No aptos',   rack:'S', pos:[1,4],  nivel:[1,4]  },   // S1.1 … S4.4  (expandible)
   { zona:'Cuarentena', rack:'S', pos:[5,10], nivel:[1,4]  },   // S5.1 … S10.4
@@ -7096,6 +7177,7 @@ const LOM_COLORS = {
 // dejando el relleno para el semáforo de stock/vencimiento/alérgenos.
 const LOM_ZONA_COLORS = {
   'Staging':    '#8b5cf6',   // violeta
+  'DP':         '#f97316',   // naranja (Depósito Producción)
   'Devolución': '#f59e0b',   // ámbar
   'No aptos':   '#ef4444',   // rojo
   'Cuarentena': '#06b6d4',   // cian
@@ -9631,6 +9713,7 @@ function pedNormalizar(r) {
     dp_asignado: r.dp_asignado == null ? null : parse(r.dp_asignado), items_orig: r.items_orig == null ? null : parse(r.items_orig),
     pt_codigo: r.pt_codigo || null, pt_producto: r.pt_producto || null, pt_cantidad: r.pt_cantidad == null ? null : +r.pt_cantidad,
     producto_fabricar: r.pt_producto ? `${r.pt_codigo ? r.pt_codigo + ' · ' : ''}${r.pt_producto}${r.pt_cantidad ? ' ×' + (+r.pt_cantidad) : ''}` : undefined,
+    dp_pos: r.dp_pos || null, sobrante: parse(r.sobrante),
     staging_pos: r.staging_pos || s0.staging_pos || null,   // recuperar de la columna o del ítem
     ts_staging: r.ts_staging || s0.ts_staging || null };
 }
@@ -9641,7 +9724,7 @@ function renderPedidos() {
 }
 
 function pedPintarKanban() {
-  const cols = { pendiente:[], proceso:[], finalizado:[] };
+  const cols = { pendiente:[], proceso:[], mp:[], finalizado:[] };
   pedidos.forEach(p => { (cols[p.estado] || cols.pendiente).push(p); });
   Object.keys(cols).forEach(estado => {
     const cont = document.getElementById('ped-list-' + estado);
@@ -9661,20 +9744,29 @@ function pedCardHTML(p) {
   const preview = p.items.slice(0,3).map(i => `${i.producto} <span style="color:var(--text2)">×${trunc2(i.cantidad)}</span>`).join('<br>');
   const mas = nItems > 3 ? `<div style="color:var(--text2);font-size:11px;margin-top:2px">+${nItems-3} más…</div>` : '';
   const mov = p.estado === 'pendiente'
-      ? `<button onclick="event.stopPropagation();pedMover('${p.id}','proceso')">▶ En proceso</button>`
+      ? `<span style="font-size:11px;color:var(--text2)">Pendiente de preparar</span>`
       : p.estado === 'proceso'
-      ? `<button onclick="event.stopPropagation();pedVolverARack('${p.id}')" title="Devolver la mercadería a su posición de rack de origen">↩ Volver a rack</button>
-         <button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`
+      ? `<button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>
+         <button onclick="event.stopPropagation();pedVolverARack('${p.id}')" title="Devolver la mercadería a su posición de rack de origen">↩ Volver a rack</button>
+         ${(p.destino || 'DP') === 'DP'
+            ? `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}',{enMP:true})" style="border-color:var(--green);color:var(--green)">✓ Control OK → MP</button>`
+            : `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`}`
+      : p.estado === 'mp'
+      ? `<button onclick="event.stopPropagation();pedMPAbrir('${p.id}')" style="border-color:#f97316;color:#f97316">📦 Sobrante → DP</button>
+         <button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>`
       : `<span style="font-size:11px;color:var(--green)">✓ Finalizado</span>`;
   const stgPos = p.staging_pos ? `<span class="ped-chip" style="background:rgba(139,92,246,.15);color:var(--purple);margin-left:6px" title="Posición de staging">📍 ${p.staging_pos}</span>` : '';
   const stagingBadge = (p.staging && p.staging.length)
       ? `<span class="ped-chip" style="background:rgba(0,212,255,.15);color:var(--cyan);margin-left:6px">📦 en staging</span>` : '';
+  const dpPosChip = p.dp_pos ? `<span class="ped-chip" style="background:rgba(249,115,22,.15);color:#f97316;margin-left:6px" title="Posición en Depósito Producción">📦 ${p.dp_pos}</span>` : '';
+  const dpSinStock = (p.estado === 'pendiente' && (p.destino || 'DP') === 'DP' && !(Array.isArray(p.dp_asignado) && p.dp_asignado.length))
+      ? `<span class="ped-chip" style="background:rgba(239,68,68,.12);color:var(--red);margin-left:6px" title="No hay stock de esta OP en el DP">⚠ sin stock en DP: todo a DG</span>` : '';
   const sinSubir = pedPendiente(p)
       ? `<span class="ped-chip" style="background:rgba(239,68,68,.15);color:var(--red);margin-left:6px" title="${String(p._errSubida || 'Pendiente de subir a la nube').replace(/"/g,'&quot;')}">⚠ sin guardar en la nube</span>` : '';
   const dpChip = (Array.isArray(p.dp_asignado) && p.dp_asignado.length)
       ? `<span class="ped-chip" style="background:rgba(34,197,94,.15);color:var(--green);margin-left:6px" title="Parte del pedido se toma del stock libre de ${p.destino}">♻ ${p.destino} cubre ${new Set(p.dp_asignado.map(a => a.codigo)).size} ítem(s)</span>` : '';
   return `<div class="ped-card" onclick="pedVerDetalle('${p.id}')">
-    <div class="ped-card-op">${p.n_op}${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}${dpChip}${stagingBadge}${stgPos}${sinSubir}</div>
+    <div class="ped-card-op">${p.n_op}${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}${dpChip}${stagingBadge}${stgPos}${dpPosChip}${dpSinStock}${sinSubir}</div>
     <div class="ped-card-meta">${fecha} · ${nItems} ítem(s) · ${trunc2(totalU)} u</div>
     <div class="ped-card-items">${preview}${mas}</div>
     <div class="ped-move">${mov}</div>
@@ -9721,6 +9813,8 @@ function pedToRow(p, isNew) {
   ['preparado_por','preparado_at','cerrado_por','cerrado_at','dur_staging'].forEach(k => { if (p[k]) row[k] = p[k]; });
   if (Array.isArray(p.consumo) && p.consumo.length) row.consumo = JSON.stringify(p.consumo);
   if (p.destino) row.destino = p.destino;
+  if (p.dp_pos) row.dp_pos = p.dp_pos;   // posición en el DP (2026-11-29)
+  if (Array.isArray(p.sobrante)) row.sobrante = JSON.stringify(p.sobrante);
   // OP a Depósito Producción (2026-11-17): lo que se toma del DP y el pedido original
   if (Array.isArray(p.dp_asignado)) row.dp_asignado = JSON.stringify(p.dp_asignado);
   if (Array.isArray(p.items_orig)) row.items_orig = JSON.stringify(p.items_orig);
@@ -10084,17 +10178,26 @@ async function pedEliminar(id) {
 
 // ── #4 Optimizador de picking ──
 function pedAbrirPicking() {
-  const disponibles = pedidos.filter(p => p.estado === 'pendiente' || p.estado === 'proceso');
-  if (!disponibles.length) { notify('No hay OP pendientes o en proceso para preparar', true); return; }
+  const disponibles = pedidos.filter(p => p.estado === 'pendiente');
+  if (!disponibles.length) { notify('No hay OP pendientes para preparar', true); return; }
   document.getElementById('ped-picking-step1').style.display = '';
   document.getElementById('ped-picking-step2').style.display = 'none';
   document.getElementById('ped-pick-all').checked = false;
-  document.getElementById('ped-pick-list').innerHTML = disponibles.map(p => `
-    <label style="display:flex;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid var(--border);font-size:13px;cursor:pointer">
-      <input type="checkbox" class="ped-pick-cb" value="${p.id}" style="accent-color:var(--cyan)">
-      <div style="flex:1"><b style="color:var(--cyan);font-family:var(--font-mono)">${p.n_op}</b>
-        <span style="color:var(--text2);font-size:11px"> · ${p.items.length} ítems · ${p.estado}</span>${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}</div>
-    </label>`).join('');
+  document.getElementById('ped-pick-list').innerHTML = disponibles.map(p => {
+    const totalU = p.items.reduce((s,i)=>s+(+i.cantidad||0),0);
+    const prod = p.items.slice(0,2).map(i => i.producto).join(' · ') + (p.items.length > 2 ? ` · +${p.items.length-2} más` : '');
+    return `
+    <label style="display:flex;align-items:flex-start;gap:10px;padding:9px 4px;border-bottom:1px solid var(--border);font-size:13px;cursor:pointer">
+      <input type="checkbox" class="ped-pick-cb" value="${p.id}" style="accent-color:var(--cyan);flex:0 0 auto;width:16px;height:16px;margin:3px 0 0 0">
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+          <b style="color:var(--cyan);font-family:var(--font-mono);white-space:nowrap">${p.n_op}</b>
+          <span style="color:var(--text2);font-size:11px;white-space:nowrap">${p.fecha_op ? p.fecha_op.split('-').reverse().join('/') : '—'} · ${p.items.length} ítem(s) · ${trunc2(totalU)} u</span>
+          ${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}
+        </div>
+        <div style="color:var(--text2);font-size:11px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${prod}</div>
+      </div>
+    </label>`;}).join('');
   document.getElementById('ped-picking-modal').classList.add('open');
 }
 function pedPickToggleAll(v) { document.querySelectorAll('.ped-pick-cb').forEach(cb => cb.checked = v); }
@@ -10181,6 +10284,8 @@ function pedGenerarRuta() {
     </table>`;
   document.getElementById('ped-picking-step1').style.display = 'none';
   document.getElementById('ped-picking-step2').style.display = '';
+  // Las OP elegidas para preparar pasan a "En Proceso" al generar la ruta
+  ops.filter(p => p.estado === 'pendiente').forEach(p => pedMover(p.id, 'proceso'));
 }
 // ── Edición en la hoja de ruta (2026-11-06): cantidad y lote por parada ──
 function pedRutaLoteSelect(l, idx) {
@@ -11405,11 +11510,20 @@ function pedGenerarRemitoPDF(p) {
 }
 
 // ── #5 Cerrar OP: recién acá se descuenta el stock (irreversible) ──
-async function pedCerrarOP(id) {
+async function pedCerrarOP(id, opts) {
   const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
   if (depRequiereDestino() && !p.destino) { notify(`⛔ Indicá el destino de ${p.n_op} (${DEPOSITOS.map(d => d.codigo).join(' o ')}) antes de cerrarla`, true); pedVerDetalle(p.id); return; }
-  const _dst = p.destino ? `\n\nLa mercadería pasa a ${p.destino} · ${depNombre(p.destino)}.` : '';
-  if (!confirm(`¿Cerrar ${p.n_op}? Esto descuenta el stock de forma definitiva.${_dst}`)) return;
+  // Destino DP: antes de cerrar, quien cierra elige la posición del Depósito Producción (T1.1 … U20.1)
+  if (!(opts && opts.enMP) && (p.destino || 'DP') === 'DP') {
+    notify('Para DP el cierre pasa por el control de Marcos: usá "Control OK → MP"', true);
+    return;
+  }
+  if (opts && opts.dpPos) p.dp_pos = opts.dpPos;
+  const _dst = p.destino ? `\n\nLa mercadería pasa a ${p.destino} · ${depNombre(p.destino)}${p.dp_pos ? ' (posición ' + p.dp_pos + ')' : ''}.` : '';
+  const _pregunta = (opts && opts.enMP)
+      ? `¿Controlar ${p.n_op} y pasar a Mercadería en Producción? Descuenta el stock de DG.`
+      : `¿Cerrar ${p.n_op}? Esto descuenta el stock de forma definitiva.${_dst}`;
+  if (!(opts && opts.sinConfirmar) && !confirm(_pregunta)) return;
   // Descuento por lote (2026-11-01): primero EXACTAMENTE lo que se preparó en staging (posición + lote);
   // si algo no está o falta, el resto por FEFO estricto respetando lo reservado por otras OP.
   const consumo = [];
@@ -11480,24 +11594,199 @@ async function pedCerrarOP(id) {
     ? pedDuracionStaging(p.ts_staging || (p.staging && p.staging[0] && p.staging[0].ts_staging))
     : null;
   p.dur_staging = durStaging;   // queda disponible para el PDF
-  p.estado = 'finalizado'; p.staging = [];
+  p.estado = (opts && opts.enMP) ? 'mp' : 'finalizado'; p.staging = [];
   p.cerrado_por = (typeof respActual === 'function' ? respActual() : '') || null;
   p.cerrado_at = new Date().toISOString();
   p.consumo = consumo;
   if (!p.preparado_por) p.preparado_por = p.cerrado_por;   // OP cerradas sin staging registrado
-  const patchCierre = { estado:'finalizado', staging:'[]', cerrado_at: p.cerrado_at, consumo: JSON.stringify(consumo) };
+  const patchCierre = { estado: p.estado, staging:'[]', cerrado_at: p.cerrado_at, consumo: JSON.stringify(consumo) };
   if (p.cerrado_por) patchCierre.cerrado_por = p.cerrado_por;
   if (p.preparado_por) patchCierre.preparado_por = p.preparado_por;
   if (durStaging) patchCierre.dur_staging = durStaging;
   if (p.destino) patchCierre.destino = p.destino;
+  if (p.dp_pos) patchCierre.dp_pos = p.dp_pos;
   const okNube = await pedGuardar(p, patchCierre);
   saveLocal && saveLocal(); renderStock && renderStock();
   pedPintarKanban();
   try { if (esLomoro() && typeof lomPaint === 'function') lomPaint(); } catch(e){}
-  if (okNube) notify(`✓ ${p.n_op} cerrada. Stock descontado.${p.destino ? ' Pasó a ' + depNombre(p.destino) + '.' : ''}${durStaging ? ' Estuvo ' + durStaging + ' en staging.' : ''}`);
+  if (okNube && p.estado === 'mp') notify(`✓ ${p.n_op} controlada. Stock descontado en DG y en Mercadería en Producción.`);
+  else if (okNube) notify(`✓ ${p.n_op} cerrada. Stock descontado.${p.destino ? ' Pasó a ' + depNombre(p.destino) + '.' : ''}${durStaging ? ' Estuvo ' + durStaging + ' en staging.' : ''}`);
   try { if (DEP_VISTA) dpiRecargar('stkDep'); } catch(_){}
   // Comprobante de preparación/control (detalle + firmas). Se genera con los datos de la OP ya cerrada.
-  try { pedGenerarRemitoPDF(p); } catch(e) { console.error(e); }
+  if (p.estado !== 'mp') { try { pedGenerarRemitoPDF(p); } catch(e) { console.error(e); } }
+}
+
+
+// ═══ QR por OP + OK desde Producción + posición en Depósito Producción (2026-11-29) ═══
+// El QR de cada OP lleva id y N° de OP. Se genera al mostrarlo; no se guarda nada extra.
+function pedQRTexto(p) { return `IALLOP|${p.id}|${p.n_op}`; }
+
+async function pedQRMostrar(id) {
+  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
+  const url = await qrDataURL(pedQRTexto(p), 240);
+  document.getElementById('ped-qr-body').innerHTML = `
+    <div style="font-family:var(--font-mono);font-size:18px;font-weight:700;color:var(--cyan);margin-bottom:10px">${p.n_op}</div>
+    <img id="ped-qr-img" src="${url}" alt="QR ${p.n_op}" style="width:240px;height:240px;background:#fff;padding:8px;border-radius:8px">
+    <div style="font-size:11px;color:var(--text2);margin-top:8px">Producción escanea este QR para dar OK a la OP.</div>`;
+  document.getElementById('ped-qr-modal').dataset.n_op = p.n_op;
+  document.getElementById('ped-qr-modal').classList.add('open');
+}
+
+function pedQRImprimir() {
+  const img = document.getElementById('ped-qr-img'); if (!img) return;
+  const n = document.getElementById('ped-qr-modal').dataset.n_op || '';
+  const w = window.open('', '_blank');
+  if (!w) { notify('Permití las ventanas emergentes para imprimir', true); return; }
+  w.document.write(`<html><head><title>QR ${n}</title></head><body style="text-align:center;font-family:Arial"><h2>${n}</h2><img src="${img.src}" style="width:300px;height:300px"><p>Escanear para dar OK a la OP</p></body></html>`);
+  w.document.close(); w.focus(); w.print();
+}
+
+// Ocupación del DP: posición → N° de OP que la tiene (OP cerradas a DP con posición asignada)
+function pedDPOcupadas(excluirId) {
+  const ocup = {};
+  pedidos.forEach(p => {
+    if (String(p.id) === String(excluirId || '') || p.estado !== 'finalizado') return;
+    if (p.dp_pos) ocup[String(p.dp_pos).toUpperCase()] = p.n_op;
+    (p.sobrante || []).forEach(s => { if (s.pos) ocup[String(s.pos).toUpperCase()] = p.n_op; });
+  });
+  return ocup;
+}
+
+let _pedDPCb = null, _pedDPOp = null;
+function pedDPAbrirPicker(p, cb) {
+  _pedDPCb = cb; _pedDPOp = p;
+  const libres = (typeof lomPosicionesDeZona === 'function') ? Array.from(lomPosicionesDeZona('DP')) : [];
+  libres.sort((a, b) => pedOrdenPos(a) - pedOrdenPos(b));
+  const ocup = pedDPOcupadas(p.id);
+  document.getElementById('ped-dp-grid').innerHTML = libres.map(pos => {
+    const usada = ocup[pos];
+    return `<button data-pos="${pos}" onclick="pedDPElegir('${pos}')"
+      style="padding:8px 4px;border-radius:7px;font-family:var(--font-mono);font-size:12px;font-weight:700;cursor:pointer;
+        border:1px solid ${usada?'var(--red)':'var(--border)'};background:${usada?'rgba(239,68,68,.12)':'var(--bg3)'};color:${usada?'var(--red)':'var(--text)'}"
+      title="${usada ? 'Ocupada por ' + usada : 'Libre'}">${pos}${usada ? '<br><span style="font-size:8px;font-weight:400">ocupada</span>' : ''}</button>`;
+  }).join('');
+  document.getElementById('ped-dp-modal').classList.add('open');
+}
+
+function pedDPElegir(pos) {
+  const ocup = pedDPOcupadas(_pedDPOp && _pedDPOp.id);
+  if (ocup[pos] && !confirm(`${pos} ya tiene la OP ${ocup[pos]}. ¿Usar igual esta posición?`)) return;
+  const cb = _pedDPCb, p = _pedDPOp;
+  _pedDPCb = null; _pedDPOp = null;
+  document.getElementById('ped-dp-modal').classList.remove('open');
+  if (cb) cb(pos, p);
+}
+function pedDPCancelar() {
+  _pedDPCb = null; _pedDPOp = null;
+  document.getElementById('ped-dp-modal').classList.remove('open');
+}
+
+// Escaneo de QR para dar OK (Producción): busca la OP y pide la posición del DP para cerrarla
+function pedOKAbrir() {
+  document.getElementById('ped-ok-body').innerHTML = '';
+  document.getElementById('ped-ok-manual').value = '';
+  document.getElementById('ped-ok-modal').classList.add('open');
+  qrScanIniciar((txt) => pedOKProcesar(txt), { containerId: 'ped-ok-scanner', videoId: 'ped-ok-video' });
+}
+function pedOKCerrar() {
+  qrScanDetener();
+  document.getElementById('ped-ok-modal').classList.remove('open');
+}
+function pedOKBuscar() {
+  const t = String(document.getElementById('ped-ok-manual').value || '').trim();
+  if (t) pedOKProcesar(t);
+}
+function pedOKProcesar(txt) {
+  const raw = String(txt || '').trim();
+  let p = null;
+  const m = raw.toUpperCase().match(/^IALLOP\|([^|]+)\|/);
+  if (m) p = pedidos.find(x => String(x.id).toUpperCase() === m[1]);
+  if (!p) p = pedidos.find(x => String(x.n_op).trim().toUpperCase() === raw.toUpperCase());
+  qrScanDetener();
+  const body = document.getElementById('ped-ok-body');
+  if (!p) { body.innerHTML = `<div style="color:var(--red);font-size:13px">No encontré esa OP. Probá de nuevo.</div>`; return; }
+  if (p.estado === 'finalizado') { body.innerHTML = `<div style="color:var(--text2);font-size:13px"><b>${p.n_op}</b> ya fue cerrada${p.dp_pos ? ' (posición ' + p.dp_pos + ')' : ''}.</div>`; return; }
+  if (p.estado !== 'proceso') { body.innerHTML = `<div style="color:var(--red);font-size:13px"><b>${p.n_op}</b> todavía no está preparada por depósito.</div>`; return; }
+  body.innerHTML = `
+    <div style="font-size:13px;margin-bottom:10px"><b style="color:var(--cyan);font-family:var(--font-mono)">${p.n_op}</b>
+      · ${p.items.length} ítem(s) · ${p.staging_pos ? 'staging ' + p.staging_pos : 'sin staging'}</div>
+    <button class="btn btn-green" style="width:100%" onclick="pedOKConfirmar('${p.id}')">✓ Control OK: descontar DG y pasar a Mercadería en Producción</button>`;
+  document.getElementById('ped-ok-modal').dataset.opId = p.id;
+}
+function pedOKConfirmar(id) {
+  document.getElementById('ped-ok-modal').classList.remove('open');
+  pedCerrarOP(id, { enMP: true });   // control OK: descuenta DG y deja la OP en Mercadería en Producción
+}
+
+
+// ═══ Mercadería en Producción → sobrante a DP (2026-11-29) ═══
+let _pedMPOp = null, _pedMPRows = [];
+function pedMPAbrir(id) {
+  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
+  if (p.estado !== 'mp') { notify('La OP todavía no está en Mercadería en Producción', true); return; }
+  _pedMPOp = p; _pedMPRows = [];
+  document.getElementById('ped-mp-title').textContent = `Mercadería en Producción · ${p.n_op}`;
+  document.getElementById('ped-mp-items').innerHTML = p.items.map(i =>
+    `<div style="font-size:12px">${i.codigo} · ${i.producto} <span style="color:var(--text2)">(OP ×${trunc2(i.cantidad)})</span></div>`).join('');
+  document.getElementById('ped-mp-rows').innerHTML = '';
+  pedMPAgregarFila();
+  document.getElementById('ped-mp-modal').classList.add('open');
+}
+function pedMPAgregarFila() {
+  const p = _pedMPOp; if (!p) return;
+  const libres = Array.from((typeof lomPosicionesDeZona === 'function') ? lomPosicionesDeZona('DP') : []);
+  libres.sort((a, b) => pedOrdenPos(a) - pedOrdenPos(b));
+  const ocup = pedDPOcupadas(p.id);
+  const idx = _pedMPRows.length;
+  _pedMPRows.push({ codigo: (p.items[0] || {}).codigo || '', cantidad: '', pos: libres[0] || '', lote: '', venc: '' });
+  const row = document.createElement('div');
+  row.style.cssText = 'display:grid;grid-template-columns:2fr 0.8fr 0.9fr 1fr 1fr;gap:6px;margin-bottom:6px';
+  row.innerHTML = `
+    <select onchange="_pedMPRows[${idx}].codigo=this.value">${p.items.map(i => `<option value="${i.codigo}">${i.codigo} · ${i.producto}</option>`).join('')}</select>
+    <input type="number" step="any" min="0" placeholder="cant." oninput="_pedMPRows[${idx}].cantidad=this.value">
+    <select onchange="_pedMPRows[${idx}].pos=this.value">${libres.map(pos => `<option value="${pos}">${pos}${ocup[pos] ? ' (ocupada)' : ''}</option>`).join('')}</select>
+    <input placeholder="lote" oninput="_pedMPRows[${idx}].lote=this.value">
+    <input type="date" onchange="_pedMPRows[${idx}].venc=this.value">`;
+  document.getElementById('ped-mp-rows').appendChild(row);
+}
+async function pedMPConfirmar() {
+  const p = _pedMPOp; if (!p) return;
+  const filas = _pedMPRows.map(r => ({ ...r, cantidad: +r.cantidad || 0 })).filter(r => r.cantidad > 0 && r.pos);
+  if (!filas.length) { notify('Cargá al menos una cantidad y su posición', true); return; }
+  const ocup = pedDPOcupadas(p.id);
+  const choque = filas.filter(r => ocup[r.pos]).map(r => r.pos);
+  if (choque.length && !confirm(`Posiciones ocupadas: ${choque.join(', ')}. ¿Ubicar igual?`)) return;
+  const dep = (DEPOSITOS || []).find(d => String(d.codigo).toUpperCase() === 'DP') || { codigo: 'DP' };
+  const usuario = (typeof respActual === 'function' ? respActual() : '') || null;
+  const info = r => (p.items.find(i => i.codigo === r.codigo) || {});
+  const movs = filas.map(r => dpiFilaMovimiento(CLIENT_ID, dep, {
+    tipo: 'ingreso_sobrante', codigo: r.codigo, producto: info(r).producto || '', lote: r.lote,
+    fecha_vencimiento: r.venc || null, cantidad: r.cantidad, unidad: info(r).unidad || '',
+    ref: p.n_op, obs: `Sobrante ${p.n_op} → ${r.pos}`, usuario }));
+  try { await supabase('dp_movimientos', 'POST', movs); }
+  catch (e) { notify('⚠ No se pudo registrar el sobrante en DP: ' + String((e && e.message) || e).slice(0, 200), true); return; }
+  p.sobrante = filas.map(r => ({ codigo: r.codigo, producto: info(r).producto || '', cantidad: r.cantidad, pos: r.pos, lote: r.lote || '', venc: r.venc || null }));
+  p.dp_pos = p.sobrante[0].pos;
+  p.estado = 'finalizado';
+  await pedGuardar(p, { estado: 'finalizado', sobrante: JSON.stringify(p.sobrante), dp_pos: p.dp_pos });
+  _pedMPOp = null; _pedMPRows = [];
+  closeM('ped-mp-modal'); pedPintarKanban();
+  try { if (DEP_VISTA) dpiRecargar('stkDep'); } catch (_) {}
+  notify(`✓ Sobrante de ${p.n_op} ubicado en DP (${filas.length} ubicación/es).`);
+}
+
+// Tareas de búsqueda en DP: OP pendientes que toman mercadería del DP
+function pedTareasDPAbrir() {
+  const pend = pedidos.filter(p => p.estado === 'pendiente' && Array.isArray(p.dp_asignado) && p.dp_asignado.length);
+  document.getElementById('ped-tareas-dp-body').innerHTML = pend.length
+    ? pend.map(p => `
+        <div style="border-bottom:1px solid var(--border);padding:8px 0">
+          <div style="font-family:var(--font-mono);color:var(--cyan);font-weight:700">${p.n_op}</div>
+          ${p.dp_asignado.map(a => `<div style="font-size:12px">🔎 Buscar en DP: ${a.codigo} ${a.producto || ''} ×${trunc2(a.cantidad)}${a.lote ? ' · lote ' + a.lote : ''}</div>`).join('')}
+          <div style="font-size:11px;color:var(--text2);margin-top:3px">Lo que no esté en DP se pide a depósito para preparar.</div>
+        </div>`).join('')
+    : '<div class="ped-empty">No hay tareas de búsqueda en DP</div>';
+  document.getElementById('ped-tareas-dp-modal').classList.add('open');
 }
 
 // ── Volver a rack: la OP en staging no entra a producción; la mercadería vuelve a su origen ──
