@@ -1602,7 +1602,7 @@
           <button class="btn btn-ghost" onclick="depGestorAbrir()" title="Depósitos internos (destinos de las OP)">🏬 Depósitos</button>
         </div>
       </div>
-      <div id="ped-kanban" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;align-items:start">
+      <div id="ped-kanban" style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;align-items:start">
         <div class="ped-col" data-estado="pendiente">
           <div class="ped-col-head" style="border-top:3px solid var(--yellow)">Pendientes <span id="ped-c-pendiente" class="ped-count">0</span></div>
           <div id="ped-list-pendiente" class="ped-col-body"></div>
@@ -1610,10 +1610,6 @@
         <div class="ped-col" data-estado="proceso">
           <div class="ped-col-head" style="border-top:3px solid var(--cyan)">En Proceso <span id="ped-c-proceso" class="ped-count">0</span></div>
           <div id="ped-list-proceso" class="ped-col-body"></div>
-        </div>
-        <div class="ped-col" data-estado="mp">
-          <div class="ped-col-head" style="border-top:3px solid #f97316">Mercadería en Producción <span id="ped-c-mp" class="ped-count">0</span></div>
-          <div id="ped-list-mp" class="ped-col-body"></div>
         </div>
         <div class="ped-col" data-estado="finalizado">
           <div class="ped-col-head" style="border-top:3px solid var(--green)">Finalizados <span id="ped-c-finalizado" class="ped-count">0</span></div>
@@ -2008,7 +2004,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-11-30b';
+const BUILD = '2026-11-30c';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -9707,8 +9703,9 @@ function renderPedidos() {
 }
 
 function pedPintarKanban() {
-  const cols = { pendiente:[], proceso:[], mp:[], finalizado:[] };
-  pedidos.forEach(p => { (cols[p.estado] || cols.pendiente).push(p); });
+  const cols = { pendiente:[], proceso:[], finalizado:[] };
+  // 'mp' (Mercadería en Producción) se gestiona en Producción App; acá va con los finalizados de depósito.
+  pedidos.forEach(p => { (cols[p.estado === 'mp' ? 'finalizado' : p.estado] || cols.pendiente).push(p); });
   Object.keys(cols).forEach(estado => {
     const cont = document.getElementById('ped-list-' + estado);
     const cnt = document.getElementById('ped-c-' + estado);
@@ -9735,7 +9732,7 @@ function pedCardHTML(p) {
             ? `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}',{enMP:true})" style="border-color:var(--green);color:var(--green)">✓ Control OK → MP</button>`
             : `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`}`
       : p.estado === 'mp'
-      ? `<span style="font-size:11px;color:#f97316">🏭 En producción · Marcos carga el sobrante en Producción</span>
+      ? `<span style="font-size:11px;color:#f97316">✓ Entregado · 🏭 en producción</span>
          <button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>`
       : `<span style="font-size:11px;color:var(--green)">✓ Finalizado</span>`;
   const stgPos = p.staging_pos ? `<span class="ped-chip" style="background:rgba(139,92,246,.15);color:var(--purple);margin-left:6px" title="Posición de staging">📍 ${p.staging_pos}</span>` : '';
