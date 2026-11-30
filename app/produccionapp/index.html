@@ -432,7 +432,7 @@
     <button class="nav-tab" onclick="abrirNuevoRegistro()" title="Abre la planilla del registro de producción">Nuevo Registro ↗</button>
     <button class="nav-tab" onclick="switchView('proyecciones')">Proyecciones</button>
     <button class="nav-tab" onclick="switchView('historial')">Historial</button>
-    <button class="nav-tab" onclick="switchView('opt')">Órdenes (OPT)</button>
+    <button class="nav-tab" onclick="switchView('mp')">Mercadería en Producción</button>
     <button class="nav-tab" onclick="switchView('dp')">Depósito Producción</button>
   </div>
   <span class="client-info" id="clientInfo" style="display:none"></span>
@@ -951,6 +951,9 @@
   <div class="dpi-tabs" id="prodDepChips"></div>
   <div id="prodDep"><div class="dpi-info">Cargando…</div></div>
 </div>
+<div class="view" id="view-mp">
+  <div id="mpRoot"><div class="dpi-info">Cargando…</div></div>
+</div>
 <div class="view" id="view-opt">
   <div id="optRoot"><div class="dpi-info">Cargando…</div></div>
 </div>
@@ -1100,6 +1103,7 @@ function switchView(v) {
   if (v === 'proyecciones') loadProyecciones();
   if (v === 'dp') prodDepCargar();
   if (v === 'opt') optCargar();
+  if (v === 'mp') mpCargar();
 }
 
 // ══════════════════════════════
@@ -2269,6 +2273,8 @@ function dpiCalcular(ops, movs, unidades, dep) {
   const todos = [];
   (ops || []).forEach(op => {
     if (dpiDestinoDe(op) !== cod) return;
+    // Circuito 2026-11-30: la OP va a Mercadería en Producción; al DP entra solo el sobrante (dp_movimientos).
+    if (op.estado === 'mp' || (op.sobrante != null && op.sobrante !== '')) return;
     if (!op.cerrado_at || new Date(op.cerrado_at).getTime() < desde) return;
     dpiParse(op.consumo).forEach(cx => {
       const q = +cx.cantidad || 0;
@@ -2282,7 +2288,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
     const q = +m.cantidad || 0;
     if (!m.codigo || !q) return;
     todos.push({ codigo: m.codigo, producto: m.producto || '', lote: m.lote || '', venc: m.fecha_vencimiento || dpiVencDeLote(m.lote),
-      cantidad: q, fecha: m.fecha || m.created_at, ref: m.ref || '', unidad: m.unidad || '' });
+      cantidad: q, fecha: m.fecha || m.created_at, ref: m.ref || '', unidad: m.unidad || '', ubi: m.ubicacion || '' });
   });
   const porCod = {};
   todos.forEach(m => {
@@ -2293,7 +2299,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
     const k = dpiNormLote(m.lote);
     const l = a.lotes[k] = a.lotes[k] || { lote: String(m.lote || '').trim(), venc: null, entradas: [], salidas: 0 };
     if (!l.venc && m.venc) l.venc = m.venc;
-    if (m.cantidad > 0) l.entradas.push({ cant: m.cantidad, fecha: m.fecha, ref: m.ref, origen: m.origen });
+    if (m.cantidad > 0) l.entradas.push({ cant: m.cantidad, fecha: m.fecha, ref: m.ref, origen: m.origen, ubi: m.ubi });
     else l.salidas += -m.cantidad;
   });
   const out = [];
@@ -2312,7 +2318,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
       if (!(cantidad > 0.0005)) return;
       const ingreso = quedan[0].fecha;
       lotes.push({ lote: l.lote, venc: l.venc, cantidad, ingreso, ops: [...new Set(quedan.map(e => e.ref).filter(Boolean))],
-        origenes: [...new Set(quedan.map(e => e.origen).filter(Boolean))], plazo: dpiPlazo(ingreso, l.venc, dep) });
+        origenes: [...new Set(quedan.map(e => e.origen).filter(Boolean))], ubis: [...new Set(quedan.map(e => e.ubi).filter(Boolean))], plazo: dpiPlazo(ingreso, l.venc, dep) });
     });
     if (!lotes.length) return;
     // Orden de uso: FEFO, y a igual vto (o sin vto) FIFO por ingreso al depósito.
@@ -2391,7 +2397,7 @@ function dpiFiltrados(rootId) {
   if (st.filtro === 'devolver') arts = arts.filter(a => a.estado !== 'ok');
   if (q) arts = arts.filter(a =>
     String(a.codigo).toLowerCase().includes(q) || String(a.producto).toLowerCase().includes(q) ||
-    a.lotes.some(l => String(l.lote).toLowerCase().includes(q) || l.ops.some(o => String(o).toLowerCase().includes(q))));
+    a.lotes.some(l => String(l.lote).toLowerCase().includes(q) || (l.ubis || []).some(u => String(u).toLowerCase().includes(q)) || l.ops.some(o => String(o).toLowerCase().includes(q))));
   return arts;
 }
 
@@ -2436,7 +2442,7 @@ function dpiRender(rootId) {
     ? `Plazo: ${[+dep.dias_estadia > 0 ? dep.dias_estadia + ' días de estadía' : '', +dep.dias_antes_venc > 0 ? dep.dias_antes_venc + ' días antes del vencimiento' : ''].filter(Boolean).join(' o ')}, lo que ocurra primero.`
     : 'Sin plazo de devolución.';
   document.getElementById(rootId + '-aviso').innerHTML = st.error ? `<div class="dpi-aviso">⚠ ${dpiEsc(st.error)}</div>`
-    : `<div class="dpi-info">Entra a ${dpiEsc(dep.nombre)} lo que sale de Depósito MP al cerrar cada OP con destino <b>${dpiEsc(dep.codigo)}</b> (desde ${dpiFechaHora(dep.inicio_at)})${conMov ? ', más los ingresos, egresos y ajustes físicos cargados acá' : ''}. ${txtPlazo}</div>`;
+    : `<div class="dpi-info">Stock real de ${dpiEsc(dep.nombre)}: el sobrante de cada OP que se carga desde <b>Mercadería en Producción</b> (con su posición), más lo que quedó de OP anteriores al 30/11/2026${conMov ? ', y los ingresos, egresos y ajustes físicos cargados acá' : ''}. ${txtPlazo}</div>`;
 
   const cnt = document.getElementById(rootId + '-count');
   const head = document.getElementById(rootId + '-head');
@@ -2463,6 +2469,7 @@ function dpiRender(rootId) {
         <span class="dpi-l-num">${dpiEsc(l.lote || 's/lote')}</span>
         <span class="dpi-l-cant">${dpiNum(l.cantidad)} ${u}</span>
         <span class="${col}">⏳ ${vtxt}</span>
+        ${(l.ubis || []).length ? `<span style="color:#f97316">📍 ${l.ubis.map(dpiEsc).join(', ')}</span>` : ''}
         <span class="dpi-muted" title="Ingreso: ${dpiFechaHora(l.ingreso)}">${est}</span>
         ${l.ops.length ? `<span class="dpi-muted">${l.ops.map(dpiEsc).join(', ')}${l.origenes.length ? ' · desde ' + l.origenes.map(dpiEsc).join(', ') : ''}</span>` : ''}
         <span style="margin-left:auto">${dpiPlazoHTML(l.plazo)}</span>
@@ -2473,7 +2480,7 @@ function dpiRender(rootId) {
       <td><span class="dpi-cod">${cod}</span></td>
       <td class="dpi-wrapcell"><span class="dpi-dot ${a.estado}"></span>${dpiEsc(a.producto)}
         <span class="dpi-link" onclick="dpiToggle('${rootId}',${i})">▸ ${a.lotes.length} lote${a.lotes.length > 1 ? 's' : ''}</span></td>
-      <td><span class="dpi-ubi">${dpiEsc(dep.codigo)}</span></td>
+      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-ubi">${dpiEsc(x)}</span>`).join(' ') : `<span class="dpi-ubi">${dpiEsc(dep.codigo)}</span>`; })()}</td>
       <td><span class="dpi-cant">${dpiNum(a.cantidad)}</span> <span class="dpi-muted">${u}</span></td>
       <td class="dpi-muted">${dpiFechaHora(a.ultimoMov)}</td>
       ${conMov ? `<td><button class="dpi-ajf" title="Ajuste a conteo físico" onclick="dpmAjusteAbrir('${rootId}','${cod.replace(/'/g, "\\'")}')">⚖</button></td>` : ''}
@@ -2494,7 +2501,7 @@ function dpiExcel(rootId) {
   lista.forEach(a => a.lotes.forEach(l => {
     const r = { 'Código': a.codigo, 'Producto': a.producto, 'Ubicación': st.dep.codigo, 'Lote': l.lote || '',
       'Vencimiento': l.venc ? dpiFecha(l.venc) : '', 'Cantidad': dpiTrunc2(l.cantidad), 'Unidad': a.unidad || '',
-      'Ingreso': dpiFechaHora(l.ingreso), 'OP de origen': l.ops.join(', ') };
+      'Posición': (l.ubis || []).join(', '), 'Ingreso': dpiFechaHora(l.ingreso), 'OP de origen': l.ops.join(', ') };
     if (conPlazo) {
       r['Devolver antes de'] = l.plazo ? dpiFechaHora(l.plazo.limite) : '';
       r['Estado plazo'] = l.plazo ? (l.plazo.estado === 'fuera' ? 'Plazo vencido (requiere Calidad)' : l.plazo.estado === 'prox' ? 'Devolver en ≤ 24 h' : 'En plazo') : '';
@@ -2687,7 +2694,7 @@ function dpiFilaMovimiento(cid, dep, { tipo, codigo, producto, lote, fecha_venci
 // Todo queda en dp_movimientos (ingreso_manual +, egreso_manual −, ajuste ±) con usuario y motivo.
 // ══════════════════════════════════════════════════════════════════════
 const DPM = { catalogo: [], ctx: null, usuario: null };
-const DPM_TIPOS = { ingreso_manual: '+ Ingreso', egreso_manual: '− Egreso', ajuste: '⚖ Ajuste físico', consumo: 'Consumo', devolucion: '↩ Devolución a DG', devolucion_rechazo: '↩ No recibido por DG' };
+const DPM_TIPOS = { ingreso_manual: '+ Ingreso', egreso_manual: '− Egreso', ajuste: '⚖ Ajuste físico', consumo: 'Consumo', devolucion: '↩ Devolución a DG', devolucion_rechazo: '↩ No recibido por DG', ingreso_sobrante: '📦 Sobrante de OP', salida_produccion: '🏭 Salió a producción' };
 const dpmEsManual = m => ['ingreso_manual', 'egreso_manual', 'ajuste'].includes(String(m.tipo || ''));
 const dpmR3 = n => +(+n || 0).toFixed(3);
 async function dpmItemsCatalogo(c) {
@@ -3127,7 +3134,7 @@ async function optCargar() {
       dpRestAll(`dp_opt?cliente_id=eq.${c}&select=*&order=id.asc`),
       fetchRegistrosPlanilla(String(dep.opt_desde).slice(0, 10))
     ]);
-    OPT.ops = (ops || []).filter(o => dpiDestinoDe(o) === String(dep.codigo).toUpperCase()).map(o => ({ ...o,
+    OPT.ops = (ops || []).filter(o => dpiDestinoDe(o) === String(dep.codigo).toUpperCase() && (o.sobrante == null || o.sobrante === '')).map(o => ({ ...o,
       items: optParse(o.items), items_orig: o.items_orig == null ? null : optParse(o.items_orig), consumo: optParse(o.consumo), dp_asignado: optParse(o.dp_asignado) }));
     OPT.est = {}; (est || []).forEach(r => { OPT.est[String(r.op_id)] = r; });
     OPT.regs = regs || [];
@@ -3355,10 +3362,160 @@ async function optTerminarConfirmar() {
   } finally { if (btn) btn.disabled = false; }
 }
 
+
+// ══════════════════════════════════════════════════════════════════════
+// MERCADERÍA EN PRODUCCIÓN (2026-11-30)
+// Marcos controla la OP en staging (Stock MP: "Control OK → MP") → se descuenta de DG y la OP queda en
+// estado 'mp'. Acá aparece con sus lotes y vencimientos. Cuando la línea termina, Marcos carga lo que
+// sobró por lote y su posición en el DP (T1.1–T20.1 / U1.1–U20.1). El sistema hace solo:
+//   · sobrante → dp_movimientos 'ingreso_sobrante' (+, mismo lote y vto, con ubicación)
+//   · lo que se había tomado del DP para esta OP → 'salida_produccion' (−)
+//   · consumido = recibido − sobrante (queda en pedidos_deposito.sobrante) y la OP pasa a finalizada.
+// ══════════════════════════════════════════════════════════════════════
+const MPZ = { dep: null, ops: [], ocup: {}, unidades: {}, ctx: null, q: '' };
+const MPZ_POS = ['T', 'U'].flatMap(r => Array.from({ length: 20 }, (_, i) => `${r}${i + 1}.1`));
+async function mpCargar() {
+  const root = document.getElementById('mpRoot');
+  const cid = getClientId();
+  if (!cid) { root.innerHTML = '<div class="dpi-info">Sin cliente</div>'; return; }
+  try {
+    const c = encodeURIComponent(cid);
+    const deps = await dpRest(`dp_depositos?cliente_id=eq.${c}&modulo=eq.produccion&activo=eq.true&select=*&order=orden.asc,codigo.asc`) || [];
+    const dep = deps.find(d => String(d.codigo).toUpperCase() === 'DP') || deps[0];
+    if (!dep) { root.innerHTML = '<div class="dpi-info">Sin Depósito Producción configurado. Abrí la pestaña Depósito Producción una vez.</div>'; return; }
+    MPZ.dep = dep;
+    const [ops, datos] = await Promise.all([
+      dpRestAll(`pedidos_deposito?cliente_id=eq.${c}&estado=eq.mp&select=*&order=cerrado_at.asc`),
+      prodDepDatos(dep)
+    ]);
+    MPZ.ops = (ops || []).filter(o => dpiDestinoDe(o) === String(dep.codigo).toUpperCase())
+      .map(o => ({ ...o, items: optParse(o.items), consumo: optParse(o.consumo), dp_asignado: optParse(o.dp_asignado) }));
+    MPZ.unidades = datos.unidades || {};
+    MPZ.ocup = {};
+    dpiCalcular(datos.ops, datos.movs, datos.unidades, dep).forEach(a => a.lotes.forEach(l => (l.ubis || []).forEach(u => {
+      (MPZ.ocup[u] = MPZ.ocup[u] || new Set()).add(a.codigo);
+    })));
+  } catch (e) {
+    console.error('[MP]', e);
+    root.innerHTML = `<div class="dpi-aviso">⚠ Error al cargar Mercadería en Producción: ${dpiEsc(e.message)}</div>`;
+    return;
+  }
+  mpRender();
+}
+// Lotes que recibió la OP: lo que salió de DG (consumo) + lo que se tomó del DP (dp_asignado).
+function mpLotes(o) {
+  const m = {};
+  const add = (x, origen) => {
+    const q = +x.cantidad || 0; if (!x.codigo || !(q > 0)) return;
+    const k = x.codigo + '|' + dpiNormLote(x.lote) + '|' + origen;
+    const f = m[k] = m[k] || { codigo: x.codigo, producto: x.producto || '', lote: x.lote || '', venc: x.venc || dpiVencDeLote(x.lote) || null, recibido: 0, origen };
+    f.recibido = optR3(f.recibido + q);
+  };
+  (o.consumo || []).forEach(x => add(x, 'DG'));
+  (o.dp_asignado || []).forEach(x => add(x, 'DP'));
+  return Object.values(m).sort((a, b) => String(a.producto).localeCompare(String(b.producto), 'es') ||
+    (a.venc && b.venc ? String(a.venc).localeCompare(String(b.venc)) : a.venc ? -1 : b.venc ? 1 : 0));
+}
+function mpRender() {
+  const root = document.getElementById('mpRoot');
+  const q = MPZ.q.trim().toLowerCase();
+  const lista = MPZ.ops.filter(o => !q || [o.n_op, ...mpLotes(o).map(f => f.codigo + ' ' + f.producto + ' ' + f.lote)].some(t => String(t || '').toLowerCase().includes(q)));
+  const card = o => {
+    const ls = mpLotes(o), cods = new Set(ls.map(f => f.codigo));
+    return `<div class="opt-card" onclick="mpAbrir('${o.id}')">
+      <div style="display:flex;justify-content:space-between;gap:6px"><span class="opt-card-n">${dpiEsc(o.n_op)}</span><span class="dpi-muted">${dpiFechaHora(o.cerrado_at)}</span></div>
+      <div style="margin:6px 0">${[...cods].map(c => { const f = ls.filter(x => x.codigo === c); return `<div>${dpiEsc(f[0].producto)} <b>× ${dpiNum(f.reduce((s, x) => s + x.recibido, 0))}</b> <span class="dpi-muted">${f.length} lote${f.length > 1 ? 's' : ''}</span></div>`; }).join('') || '<span class="dpi-muted">Sin lotes registrados</span>'}</div>
+      ${o.cerrado_por ? `<div class="dpi-muted">Controló: ${dpiEsc(o.cerrado_por)}</div>` : ''}
+      <div class="opt-card-acts"><button class="opt-btn ok" onclick="event.stopPropagation();mpAbrir('${o.id}')">📦 Cargar sobrante</button></div></div>`;
+  };
+  root.innerHTML = `
+    <div class="dpi-info">OP controladas en staging y entregadas a la línea (ya descontadas de depósito). Cuando la línea termina, cargá lo que sobró por lote y su posición en el ${dpiEsc(MPZ.dep.codigo)}: lo demás se registra como consumido.</div>
+    <div class="dpi-toolbar" style="padding:0 0 12px;border:none">
+      <input class="dpi-search" id="mp-q" placeholder="Buscar OP, producto, código o lote…" value="${dpiEsc(MPZ.q)}" oninput="MPZ.q=this.value;clearTimeout(MPZ.t);MPZ.t=setTimeout(()=>{mpRender();const e=document.getElementById('mp-q');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length);}},200)">
+      <button class="dpi-btn" onclick="mpCargar()">↺ Actualizar</button>
+      <span class="dpi-count">${lista.length} OP en producción</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">${lista.map(card).join('') || '<div class="dpi-muted" style="padding:24px">No hay mercadería en producción.</div>'}</div>`;
+}
+function mpAbrir(id) {
+  const o = MPZ.ops.find(x => String(x.id) === String(id)); if (!o) return;
+  MPZ.ctx = { id: o.id, filas: mpLotes(o).map(f => ({ ...f, sob: '', pos: '' })) };
+  document.getElementById('optTitulo').textContent = `📦 Sobrante de ${o.n_op}`;
+  mpModalRender();
+  document.getElementById('optModal').classList.add('open');
+}
+function mpPosOpts(cod, sel) {
+  return '<option value="">— posición —</option>' + MPZ_POS.map(p => {
+    const oc = MPZ.ocup[p];
+    const txt = oc ? (oc.has(cod) ? ' (ya hay de este artículo)' : ' (ocupada)') : '';
+    return `<option value="${p}"${p === sel ? ' selected' : ''}>${p}${txt}</option>`;
+  }).join('');
+}
+function mpModalRender() {
+  const c = MPZ.ctx, dep = MPZ.dep;
+  document.getElementById('optBody').innerHTML = `
+    <div class="dpi-muted" style="font-size:12px;margin-bottom:8px">Cargá lo que sobró de cada lote y a qué posición del ${dpiEsc(dep.codigo)} va. Si no sobró nada, dejá en blanco. Consumido = recibido − sobrante.</div>
+    <div style="overflow-x:auto"><table class="opt-t"><thead><tr><th>Código</th><th>Insumo</th><th>Lote</th><th>Vto.</th><th>Vino de</th><th style="text-align:right">Recibido</th><th style="text-align:right">Sobrante</th><th>Posición ${dpiEsc(dep.codigo)}</th><th style="text-align:right">Consumido</th></tr></thead><tbody>
+    ${c.filas.map((f, i) => `<tr><td><span class="dpi-cod">${dpiEsc(f.codigo)}</span></td><td style="color:var(--text);white-space:normal">${dpiEsc(f.producto)}</td>
+      <td class="dpi-muted">${dpiEsc(f.lote || 's/lote')}</td><td class="dpi-muted">${f.venc ? dpiFecha(f.venc) : '—'}</td><td class="dpi-muted">${f.origen}</td>
+      <td class="n">${dpiNum(f.recibido)} ${dpiEsc(MPZ.unidades[f.codigo] || '')}</td>
+      <td class="n"><input class="dpm-in" type="number" min="0" step="any" value="${f.sob}" placeholder="0" style="width:90px;text-align:right" oninput="mpSet(${i},'sob',this.value)"></td>
+      <td><select class="dpm-in" style="width:190px" onchange="mpSet(${i},'pos',this.value)">${mpPosOpts(f.codigo, f.pos)}</select></td>
+      <td class="n" id="mp-con-${i}">${dpiNum(optR3(f.recibido - (+f.sob || 0)))}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="dpm-err" id="opt-err"></div>
+    <div class="dpm-acts"><button class="dpm-cancel" onclick="optCerrarModal()">Cancelar</button><button class="dpm-ok" id="mp-ok" onclick="mpConfirmar()">✓ Confirmar sobrante y consumo</button></div>`;
+}
+function mpSet(i, k, v) {
+  const f = MPZ.ctx && MPZ.ctx.filas[i]; if (!f) return;
+  f[k] = v;
+  if (k === 'sob') { const e = document.getElementById('mp-con-' + i); if (e) e.textContent = dpiNum(optR3(f.recibido - (+v || 0))); }
+}
+async function mpConfirmar() {
+  const c = MPZ.ctx, dep = MPZ.dep, o = MPZ.ops.find(x => String(x.id) === String(c.id)); if (!o) return;
+  optError('');
+  for (const f of c.filas) {
+    const q = +f.sob || 0;
+    if (q < 0) return optError(`${f.codigo} lote ${f.lote || 's/lote'}: el sobrante no puede ser negativo`);
+    if (q > f.recibido + 0.0005) return optError(`${f.codigo} lote ${f.lote || 's/lote'}: sobró más de lo recibido (${dpiNum(f.recibido)})`);
+    if (q > 0 && !f.pos) return optError(`${f.codigo} lote ${f.lote || 's/lote'}: elegí la posición del ${dep.codigo}`);
+  }
+  const sob = c.filas.filter(f => (+f.sob || 0) > 0);
+  if (!confirm(`¿Confirmar ${o.n_op}? ${sob.length ? sob.length + ' lote(s) vuelven al ' + dep.codigo + ' como sobrante' : 'No sobró nada'}; el resto queda como consumido.`)) return;
+  const btn = document.getElementById('mp-ok'); if (btn) btn.disabled = true;
+  const cid = getClientId();
+  try {
+    const usuario = await dpmUsuarioNombre();
+    const detalle = c.filas.map(f => ({ codigo: f.codigo, producto: f.producto, lote: f.lote, venc: f.venc, origen: f.origen, recibido: f.recibido,
+      sobrante: optR3(+f.sob || 0), consumido: optR3(f.recibido - (+f.sob || 0)), pos: (+f.sob || 0) > 0 ? f.pos : '', por: usuario, at: new Date().toISOString() }));
+    const movs = [];
+    c.filas.filter(f => f.origen === 'DP').forEach(f => movs.push(dpiFilaMovimiento(cid, dep, { tipo: 'salida_produccion', codigo: f.codigo, producto: f.producto,
+      lote: f.lote, fecha_vencimiento: f.venc, cantidad: -f.recibido, unidad: MPZ.unidades[f.codigo] || '', ref: o.n_op, obs: `${o.n_op} · salió a producción`, usuario })));
+    sob.forEach(f => movs.push({ ...dpiFilaMovimiento(cid, dep, { tipo: 'ingreso_sobrante', codigo: f.codigo, producto: f.producto, lote: f.lote,
+      fecha_vencimiento: f.venc, cantidad: optR3(+f.sob), unidad: MPZ.unidades[f.codigo] || '', ref: o.n_op, obs: `Sobrante ${o.n_op} → ${f.pos}`, usuario }), ubicacion: f.pos }));
+    // 1) la OP queda finalizada (solo si sigue en 'mp': evita cargar el sobrante dos veces)
+    const r = await dpRest(`pedidos_deposito?id=eq.${o.id}&estado=eq.mp`, { method: 'PATCH', headers: { Prefer: 'return=representation' },
+      body: { estado: 'finalizado', sobrante: JSON.stringify(detalle), dp_pos: sob.length ? sob[0].pos : null } });
+    if (!Array.isArray(r) || !r.length) throw new Error('la OP ya no está en Mercadería en Producción (¿la cargó otra persona?)');
+    // 2) movimientos del DP; si fallan, la OP vuelve a 'mp'
+    try { if (movs.length) await dpRest('dp_movimientos', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: movs }); }
+    catch (e) {
+      await dpRest(`pedidos_deposito?id=eq.${o.id}`, { method: 'PATCH', body: { estado: 'mp', sobrante: null, dp_pos: null } }).catch(() => {});
+      throw e;
+    }
+    optCerrarModal();
+    showToast(`✓ ${o.n_op}: ${sob.length ? sob.length + ' lote(s) al ' + dep.codigo : 'sin sobrante'} · consumo registrado`, 'success');
+    await mpCargar();
+  } catch (e) {
+    console.error('[MP] sobrante', e);
+    optError('No se pudo guardar: ' + e.message);
+  } finally { if (btn) btn.disabled = false; }
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // PRODUCCIÓN · Depósitos internos con módulo = 'produccion' (en Lomoro: DP) · 2026-11-09
 // ══════════════════════════════════════════════════════════════════════
-const BUILD = '2026-11-17c';
+const BUILD = '2026-11-30b';
 // ══════════════════════════════════════════════════════════════════════
 // NUEVO REGISTRO (2026-11-09): el reporte diario se carga en el módulo Planillas.
 // Cada cliente puede tener su planilla de producción; si no tiene una asignada,
@@ -3444,7 +3601,7 @@ async function prodDepCargar() {
 async function prodDepDatos(dep) {
   const c = encodeURIComponent(getClientId());
   const [ops, movs, items] = await Promise.all([
-    dpRestAll(`pedidos_deposito?cliente_id=eq.${c}&estado=eq.finalizado&cerrado_at=gte.${encodeURIComponent(dep.inicio_at)}&select=id,n_op,destino,cerrado_at,cerrado_por,consumo&order=id.asc`),
+    dpRestAll(`pedidos_deposito?cliente_id=eq.${c}&estado=eq.finalizado&cerrado_at=gte.${encodeURIComponent(dep.inicio_at)}&select=id,n_op,estado,destino,cerrado_at,cerrado_por,consumo,sobrante&order=id.asc`),
     dpRestAll(`dp_movimientos?cliente_id=eq.${c}&deposito=eq.${encodeURIComponent(dep.codigo)}&anulado=eq.false&select=*&order=id.asc`),
     dpmItemsCatalogo(c)
   ]);
