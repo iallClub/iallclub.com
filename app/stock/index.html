@@ -855,6 +855,10 @@
 
   /* Usuario de solo consulta: sin acciones que modifiquen datos */
   body.solo-lectura [onclick*="openModal("],
+  body.solo-lectura [onclick*="difRecontar("],
+  body.solo-lectura [onclick*="pedGuiaFaltante("],
+  body.solo-lectura [onclick*="reaproHayMercaderia("],
+  body.solo-lectura [onclick*="reaproConfirmarCero("],
   body.solo-lectura [onclick*="quickMove("],
   body.solo-lectura [onclick*="abrirEdicion("],
   body.solo-lectura [onclick*="ajusteFisicoAbrir("],
@@ -1931,7 +1935,7 @@ async function supabase(path, method='GET', body=null) {
   };
   // Tablas de FincasApp (af_*): tienen RLS por cliente → van con la sesión del usuario logueado.
   // El resto de las tablas (stock) sigue igual que siempre.
-  if (/^(af_|dp_)/.test(path)) { const tk = iallTokenSesion(); if (tk) headers['Authorization'] = 'Bearer ' + tk; }
+  if (/^(af_|dp_|stock_diferencias)/.test(path)) { const tk = iallTokenSesion(); if (tk) headers['Authorization'] = 'Bearer ' + tk; }
   // 'return=representation' solo tiene sentido en escrituras (para recibir la fila afectada).
   // En un GET es innecesario; mandarlo solo agrega trabajo del lado del servidor.
   if (method !== 'GET') headers['Prefer'] = 'return=representation';
@@ -2004,7 +2008,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-11-30c';
+const BUILD = '2026-11-30e';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -2412,6 +2416,7 @@ async function syncFromCloud() {
   try { if (typeof pedCargar === 'function') await pedCargar(); } catch(e){}
   try { if (typeof ocCargar === 'function') await ocCargar(); } catch(e){}
   try { if (typeof reaproCargarRegs === 'function') await reaproCargarRegs(); } catch(e){}
+  try { if (typeof difCargar === 'function') await difCargar(); } catch(e){}
   try { if (typeof cargarBloqueos === 'function') await cargarBloqueos(); } catch(e){}
   try { if (typeof lomLoadData === 'function' && esLomoro()) await lomLoadData(); } catch(e){}
   try { if (typeof actualizarBadges === 'function') actualizarBadges(); } catch(e){}
@@ -5802,6 +5807,7 @@ renderAll();
   // Cargar Pedidos a Depósito y Órdenes de Compra para los contadores del menú
   try { if (typeof pedCargar === 'function') await pedCargar(); } catch(e){}
   try { if (typeof reaproCargarRegs === 'function') await reaproCargarRegs(); } catch(e){}
+  try { if (typeof difCargar === 'function') await difCargar(); } catch(e){}
   try { if (typeof ocCargar === 'function') await ocCargar(); } catch(e){}
   try { if (typeof cargarBloqueos === 'function') await cargarBloqueos(); } catch(e){}
   if (typeof actualizarBadges === 'function') actualizarBadges();
@@ -10158,6 +10164,7 @@ async function pedEliminar(id) {
 
 // ── #4 Optimizador de picking ──
 function pedAbrirPicking() {
+  try { difCargar(); } catch (_) {}
   const disponibles = pedidos.filter(p => p.estado === 'pendiente');
   if (!disponibles.length) { notify('No hay OP pendientes para preparar', true); return; }
   document.getElementById('ped-picking-step1').style.display = '';
@@ -10395,6 +10402,12 @@ function pedReservasStaging(excluir) {
       const k = `${sx.codigo}|${String(sx.pos).toUpperCase()}|${pedNormLote(sx.lote)}`;
       res[k] = +((res[k] || 0) + (+sx.cantidad || 0)).toFixed(3);
     });
+  });
+  // Retenido por faltante en picking (2026-11-30): sigue en el sistema pero no se asigna hasta el recuento.
+  (typeof DIFS !== 'undefined' ? DIFS : []).forEach(d => {
+    if (d.tipo !== 'faltante' || d.estado === 'resuelta') return;
+    const k = `${d.codigo}|${String(d.pos).toUpperCase()}|${pedNormLote(d.lote)}`;
+    res[k] = +((res[k] || 0) + (+d.cantidad_informada || 0)).toFixed(3);
   });
   return res;
 }
@@ -10751,6 +10764,7 @@ function pedGuiaRender() {
         <button class="btn btn-ghost" onclick="pedGuiaCerrar()">Cerrar</button>
         <button class="btn btn-cyan" style="min-width:230px" onclick="pedGuiaScan()">\ud83d\udcf7 Escanear posici\u00f3n para retirar</button>
         <button id="ped-guia-confirmar" class="btn btn-green" style="min-width:230px;display:none" onclick="pedGuiaConfirmarRetiro()">\u2713 Confirmar retiro y seguir \u2192</button>
+        <button id="ped-guia-faltante" class="btn" style="min-width:230px;display:none;border:1px solid var(--red);color:var(--red)" onclick="pedGuiaFaltante()">\u26a0 Faltante / posici\u00f3n vac\u00eda</button>
       </div>
     </div>`;
   pedGuiaState.scanOk = false;
@@ -10825,6 +10839,7 @@ function pedGuiaScan() {
       try { if (typeof qrScanDetener === 'function') qrScanDetener(); } catch(e){}
       const sw = document.getElementById('ped-guia-scanwrap'); if (sw) sw.style.display = 'none';
       const bc = document.getElementById('ped-guia-confirmar'); if (bc) bc.style.display = '';
+      const bf = document.getElementById('ped-guia-faltante'); if (bf) bf.style.display = '';
     } else {
       try { qrBeep('error'); } catch(e){}
       sd.style.background = 'rgba(239,68,68,.15)'; sd.style.color = 'var(--red)';
@@ -11181,7 +11196,7 @@ function reaproCalcular(forzar) {
     const e = porCod[cod];
     const pals = Object.values(e.pallets);
     if (!pals.length) return;                               // sin reserva → no hay qué bajar
-    const picking = +e.picking.toFixed(3);
+    const picking = +Math.max(0, e.picking - difRetenidoPicking(cod)).toFixed(3);   // sin lo retenido
     const q = (typeof lomQuiebre === 'function') ? lomQuiebre(cod) : 0;
     let estado = null;
     if (picking <= 0) estado = 'agotado';
@@ -11245,14 +11260,14 @@ function reaproResponsable() {
   } catch(e) {}
   return '';
 }
-async function reaproMarcarLeido(cod) {
+async function reaproMarcarLeido(cod, extra) {
   const r = reaproCalcular().find(x => x.codigo === cod); if (!r) return;
   const s0 = r.sugerido || {};
   const row = { cliente_id: CLIENT_ID, codigo: r.codigo, producto: r.producto, estado: r.estado,
     picking: r.picking, reserva_total: r.reservaTotal,
     pos_sugerida: s0.pos || null, lote_sugerido: s0.lote || null,
     cantidad_sugerida: (s0.cantidad != null ? s0.cantidad : null),
-    leido_por: reaproResponsable() || null };
+    leido_por: reaproResponsable() || null, ...(extra || {}) };
   try {
     const res = await supabase('stock_reaprovisionamientos', 'POST', row);
     reaproRegs.unshift(Array.isArray(res) && res[0] ? res[0] : Object.assign({ leido_at: new Date().toISOString() }, row));
@@ -11284,10 +11299,326 @@ function renderRAHist() {
 }
 async function reaproActualizar() {
   await reaproCargarRegs();
+  await difCargar();
   renderReaprovisionamiento(); renderRAHist();
   if (typeof actualizarBadges === 'function') actualizarBadges();
 }
 const reaproFechaHora = iso => iso ? new Date(iso).toLocaleString('es-AR', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' }) : '—';
+
+
+// ══════════════════════════════════════════════════════════════════════
+// PALLET EN 0 + RECUENTO (2026-11-30)
+// Cuando el picking de un producto queda en 0 (alerta AGOTADO) se pregunta "¿El pallet quedó en 0?".
+//   · Sí → coincide con el sistema: queda registrado en la lectura (verif_cero = 'coincide').
+//   · No, hay mercadería → se registra la diferencia (stock_diferencias, sobrante sin verificar, no asignable)
+//     y se genera un recuento ciego: 12 h prioridad alta · 18 h vencido · 24 h escalar a jefatura.
+// En el recuento se cuenta sin ver el sistema: si hay mercadería se ingresa sola en esa posición
+// (motivo "sobrante verificado en recuento"); si no hay, se cierra sin ajuste.
+// ══════════════════════════════════════════════════════════════════════
+var DIFS = [], _difsListos = false;
+const DIF_H = 3600000;
+async function difCargar() {
+  if (!CLIENT_ID || CLIENT_ID === 'default') return;
+  try { DIFS = await supabaseAll(`stock_diferencias?cliente_id=eq.${CLIENT_ID}&estado=eq.pendiente&select=*&order=created_at.asc`) || []; _difsListos = true; }
+  catch (e) { console.warn('[Recuentos]', e.message); }
+}
+// Última posición de picking (nivel 1) donde se movió el producto.
+function difUltimaPosPicking(cod) {
+  for (const h of (historial || [])) {
+    if (h.codigo !== cod) continue;
+    const p = lomParsePos(h.rack); if (p && p.nivel === 1) return String(h.rack).trim().toUpperCase();
+  }
+  return '';
+}
+function difModal(titulo, html) {
+  let ov = document.getElementById('dif-modal');
+  if (!ov) {
+    ov = document.createElement('div'); ov.id = 'dif-modal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = `<div style="background:var(--card);border:1px solid var(--border);border-radius:14px;max-width:460px;width:100%;padding:18px">
+    <div style="display:flex;align-items:center;margin-bottom:12px"><b style="font-size:15px">${titulo}</b><span style="margin-left:auto;cursor:pointer;font-size:18px" onclick="difCerrar()">✕</span></div>${html}</div>`;
+}
+function difCerrar() { const ov = document.getElementById('dif-modal'); if (ov) ov.remove(); }
+const difCampo = (lbl, inner) => `<label style="display:block;font-size:12px;color:var(--text2);margin-bottom:10px">${lbl}${inner}</label>`;
+const DIF_IN = 'style="width:100%;margin-top:4px;box-sizing:border-box"';
+
+async function reaproConfirmarCero(cod) {
+  await reaproMarcarLeido(cod, { verif_cero: 'coincide' });
+}
+function reaproHayMercaderia(cod) {
+  const r = reaproCalcular().find(x => x.codigo === cod); if (!r) return;
+  difModal(`⚠ Hay mercadería · ${r.producto}`, `
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px">El sistema tiene 0 en picking. Indicá dónde está y cuánto ves: queda como <b>sobrante sin verificar</b> (no se asigna a pedidos) y se genera un recuento.</div>
+    ${difCampo('Posición', `<input id="dif-pos" ${DIF_IN} value="${difUltimaPosPicking(cod)}" placeholder="Ej: B12.1" oninput="this.value=this.value.toUpperCase()">`)}
+    ${difCampo('Cantidad que ves', `<input id="dif-cant" type="number" min="0" step="any" ${DIF_IN}>`)}
+    ${difCampo('Lote (si se ve)', `<input id="dif-lote" ${DIF_IN} placeholder="Opcional">`)}
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn btn-ghost" style="flex:1" onclick="difCerrar()">Cancelar</button>
+    <button class="btn" style="flex:1;border:1px solid var(--yellow);color:var(--yellow)" onclick="reaproHayMercaderiaGuardar('${cod}')">Registrar y pedir recuento</button></div>`);
+  setTimeout(() => document.getElementById('dif-cant')?.focus(), 50);
+}
+async function reaproHayMercaderiaGuardar(cod) {
+  const r = reaproCalcular().find(x => x.codigo === cod); if (!r) return;
+  const pos = (document.getElementById('dif-pos').value || '').trim().toUpperCase();
+  const cant = +document.getElementById('dif-cant').value || 0;
+  const lote = (document.getElementById('dif-lote').value || '').trim();
+  if (!lomParsePos(pos)) { notify('Posición inválida (ej: B12.1)', true); return; }
+  if (!(cant > 0)) { notify('Indicá la cantidad que ves', true); return; }
+  try {
+    const res = await supabase('stock_diferencias', 'POST', { cliente_id: CLIENT_ID, codigo: cod, producto: r.producto, pos, tipo: 'sobrante',
+      cantidad_informada: cant, lote: lote || null, informado_por: reaproResponsable() || null, origen: 'reaprovisionamiento' });
+    DIFS.push(Array.isArray(res) && res[0] ? res[0] : { codigo: cod, producto: r.producto, pos, lote, created_at: new Date().toISOString() });
+  } catch (e) { notify('No se pudo registrar la diferencia: ' + e.message, true); return; }
+  difCerrar();
+  await reaproMarcarLeido(cod, { verif_cero: 'hay_mercaderia' });
+  notify(`⚠ ${r.producto}: sobrante en ${pos} registrado · recuento pendiente (24 h)`);
+}
+
+function difEstado(d) {
+  const h = (Date.now() - new Date(d.created_at).getTime()) / DIF_H;
+  if (h >= 24) return { txt: 'escalar a jefatura', col: 'var(--red)', h };
+  if (h >= 18) return { txt: 'vencido', col: 'var(--red)', h };
+  if (h >= 12) return { txt: 'prioridad alta', col: 'var(--yellow)', h };
+  return { txt: 'en plazo', col: 'var(--text2)', h };
+}
+function difHTML() {
+  if (!DIFS.length) return '';
+  return `<div style="background:rgba(234,179,8,.06);border:1px solid rgba(234,179,8,.35);border-radius:12px;padding:12px 14px;margin-bottom:14px">
+    <div style="font-size:11px;color:var(--yellow);text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-bottom:8px">🔢 Recuentos pendientes (${DIFS.length})</div>
+    ${DIFS.map(d => { const e = difEstado(d); return `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--border)">
+      <div style="flex:1;min-width:180px"><b>${d.producto || d.codigo}</b> <span style="font-family:var(--font-mono);font-size:10px;color:var(--text2)">${d.codigo}</span>
+        <div style="font-size:11px;color:var(--text2)">${d.tipo === 'faltante' ? '<span style="color:var(--red)">Retenido · faltante en picking</span>' : 'Sobrante sin verificar'}${d.lote ? ' · lote ' + d.lote : ''} · informó ${d.informado_por || '—'} · ${reaproFechaHora(d.created_at)}</div></div>
+      <button class="rack-tag rack-tag-btn" style="font-size:10px" onclick="lomIrAPosicion('${d.pos}')">📍 ${d.pos}</button>
+      <span style="font-size:11px;font-weight:700;color:${e.col}">${Math.floor(e.h)} h · ${e.txt}</span>
+      <button class="btn btn-green" style="font-size:12px;padding:6px 12px" onclick="difRecontar(${d.id})">🔢 Recontar</button></div>`; }).join('')}
+  </div>`;
+}
+function difRecontar(id) {
+  const d = DIFS.find(x => String(x.id) === String(id)); if (!d) return;
+  if (d.tipo === 'faltante') return difRecontarFaltante(d);
+  difModal(`🔢 Recuento · ${d.pos}`, `
+    <div style="font-size:13px;margin-bottom:6px"><b>${d.producto || d.codigo}</b> <span style="font-family:var(--font-mono);font-size:10px;color:var(--text2)">${d.codigo}</span></div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Contá lo que hay en <b>${d.pos}</b> de este producto. Si no hay nada, poné 0.</div>
+    ${difCampo('Cantidad contada', `<input id="dif-cont" type="number" min="0" step="any" ${DIF_IN}>`)}
+    ${difCampo('Lote', `<input id="dif-lote" ${DIF_IN} value="${(d.lote || '').replace(/"/g, '&quot;')}" oninput="const v=dpiVencDeLote(this.value);if(v)document.getElementById('dif-venc').value=v">`)}
+    ${difCampo('Vencimiento', `<input id="dif-venc" type="date" ${DIF_IN} value="${dpiVencDeLote(d.lote) || ''}">`)}
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn btn-ghost" style="flex:1" onclick="difCerrar()">Cancelar</button>
+    <button class="btn btn-green" style="flex:1" id="dif-ok" onclick="difRecontarGuardar(${d.id})">✓ Confirmar recuento</button></div>`);
+  setTimeout(() => document.getElementById('dif-cont')?.focus(), 50);
+}
+async function difRecontarGuardar(id) {
+  const d = DIFS.find(x => String(x.id) === String(id)); if (!d) return;
+  const vc = document.getElementById('dif-cont').value;
+  if (vc === '') { notify('Cargá la cantidad contada (0 si no hay nada)', true); return; }
+  const cant = +vc || 0, lote = (document.getElementById('dif-lote').value || '').trim(), venc = document.getElementById('dif-venc').value || null;
+  if (cant < 0) { notify('La cantidad no puede ser negativa', true); return; }
+  if (cant > 0 && !confirm(`Se ingresan ${trunc2(cant)} de ${d.producto || d.codigo} en ${d.pos}${lote ? ' (lote ' + lote + ')' : ''} como sobrante verificado. ¿Confirmar?`)) return;
+  const btn = document.getElementById('dif-ok'); if (btn) btn.disabled = true;
+  const quien = reaproResponsable() || null, ts = new Date().toISOString();
+  try {
+    // 1) cierra la diferencia (solo si sigue pendiente: evita ingresar dos veces)
+    const r = await supabase(`stock_diferencias?id=eq.${d.id}&estado=eq.pendiente`, 'PATCH', { estado: 'resuelta',
+      resultado: cant > 0 ? 'sobrante_ingresado' : 'sin_diferencia', cantidad_contada: cant, lote_contado: lote || null, venc_contado: venc,
+      resuelto_por: quien, resuelto_at: ts });
+    if (!Array.isArray(r) || !r.length) throw new Error('el recuento ya fue cargado por otra persona');
+    // 2) si hay mercadería, entra sola en la posición
+    if (cant > 0) {
+      try { await difIngresarSobrante(d, cant, lote, venc); }
+      catch (e) {
+        await supabase(`stock_diferencias?id=eq.${d.id}`, 'PATCH', { estado: 'pendiente', resultado: null, resuelto_por: null, resuelto_at: null }).catch(() => {});
+        throw e;
+      }
+    }
+    DIFS = DIFS.filter(x => String(x.id) !== String(d.id));
+    difCerrar();
+    notify(cant > 0 ? `✓ ${d.producto || d.codigo}: ${trunc2(cant)} ingresados en ${d.pos} (sobrante verificado)` : `✓ ${d.producto || d.codigo}: recuento en 0, sin diferencia`);
+    try { reaproInvalidar(); renderReaprovisionamiento(); renderStock && renderStock(); } catch (_) {}
+  } catch (e) {
+    notify('No se pudo guardar el recuento: ' + e.message, true);
+    if (btn) btn.disabled = false;
+  }
+}
+// Ingreso del sobrante verificado: ubicación + total + lote + historial (mismo esquema que ubicar un pallet de OC).
+async function difIngresarSobrante(d, cant, lote, venc) {
+  const cod = d.codigo, pos = d.pos;
+  const _cat = (typeof lomCatItem === 'function') ? lomCatItem(cod) : null;
+  const fechaStr = new Date().toLocaleString('es-AR', { day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit' });
+  await lomSincronizarUbicacion(cod, d.producto, pos, cant, lote, venc || null);
+  if (!stock[cod]) stock[cod] = { codigo: cod, producto: d.producto, rack: pos, cantidad: 0, ultimoMov: '',
+    marca: (_cat && _cat.marca) || '', unidadMedida: (_cat && _cat.unidad) || 'un', lote: '', vencimiento: null };
+  stock[cod].cantidad = +((+stock[cod].cantidad || 0) + cant).toFixed(3);
+  stock[cod].ultimoMov = fechaStr;
+  await saveStockItem(stock[cod]);
+  const _ml = (a, b) => String(a||'').trim().toUpperCase() === String(b||'').trim().toUpperCase();
+  const ex = lotes.find(l => l.codigo === cod && _ml(l.lote, lote));
+  if (ex) {
+    ex.cantidad = +((+ex.cantidad || 0) + cant).toFixed(3);
+    if (venc && !ex.fecha_vencimiento) ex.fecha_vencimiento = venc;
+    try { await supabase(`stock_lotes?id=eq.${ex.id}`, 'PATCH', { cantidad: ex.cantidad, fecha_vencimiento: ex.fecha_vencimiento, updated_at: new Date().toISOString() }); } catch (e) {}
+  } else {
+    const payload = { cliente_id: CLIENT_ID, codigo: cod, producto: d.producto, lote: lote || '', cantidad: cant, fecha_vencimiento: venc || null,
+      origen: 'recuento', fecha_recepcion: new Date().toISOString().slice(0, 10) };
+    try { const ins = await supabase('stock_lotes', 'POST', payload); lotes.push(Array.isArray(ins) && ins.length ? ins[0] : { id: 'tmp-' + Date.now(), ...payload }); }
+    catch (e) { lotes.push({ id: 'tmp-' + Date.now(), ...payload }); }
+  }
+  saveLotesLocal && saveLotesLocal();
+  const h = { tipo: 'ingreso', codigo: cod, producto: d.producto, rack: pos, cantidad: cant, proveedor: '', responsable: opResponsable(),
+    obs: `Sobrante verificado en recuento · lote ${lote || '—'} · informó ${d.informado_por || '—'}`, fecha: fechaStr };
+  historial.unshift(h);
+  await saveHistorialItem(h);
+  saveLocal && saveLocal();
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// FALTANTE EN PICKING → RETENIDO + RECUENTO (2026-11-30)
+// En la parada del picking guiado, después de escanear la posición: "⚠ Faltante / posición vacía".
+// Lo que el sistema esperaba en esa posición (menos lo que se retiró y lo reservado por otras OP) queda
+// RETENIDO por posición y lote: sigue en el sistema, pero no se asigna a pedidos y el picking cuenta 0
+// (así salta el re-aprovisionamiento). Se genera un recuento ciego (12 / 18 / 24 h). En el recuento:
+//   · lo que aparece en la posición → vuelve a disponible (sin ajuste)
+//   · lo que aparece en otra posición → se mueve ahí (el total no cambia)
+//   · lo que no aparece → baja con motivo
+// ══════════════════════════════════════════════════════════════════════
+function difRetenidoPicking(cod) {
+  return +(DIFS || []).filter(d => d.tipo === 'faltante' && d.estado !== 'resuelta' && d.codigo === cod && (lomParsePos(d.pos) || {}).nivel === 1)
+    .reduce((s0, d) => s0 + (+d.cantidad_informada || 0), 0).toFixed(3);
+}
+async function pedGuiaFaltante() {
+  const st = pedGuiaState; if (!st) return;
+  if (!st.scanOk) { notify('Escaneá primero la posición', true); return; }
+  const r = pedGuiaLeerEdicion(); if (!r) return;
+  const { l, cant } = r;
+  const pos = String(l.pos).toUpperCase();
+  const libres = pedLotesFEFO(l.codigo, pedReservasStaging(pedRutaActual ? pedRutaActual.ops : []))
+    .filter(g => String(g.pos).toUpperCase() === pos)
+    .sort((a, b) => (mismoLote(b.lote, l.lote_real) ? 1 : 0) - (mismoLote(a.lote, l.lote_real) ? 1 : 0));
+  let resta = cant;   // lo retirado ahora sale primero del lote de la parada
+  const filas = [];
+  libres.forEach(g => {
+    const usa = Math.min(g.cantidad, resta); resta = +(resta - usa).toFixed(3);
+    const q = +(g.cantidad - usa).toFixed(3);
+    if (q > 0.0005) filas.push({ lote: g.lote || '', venc: g.venc || null, cantidad: q });
+  });
+  const unidad = (typeof lomUnidadDe === 'function') ? lomUnidadDe(l.codigo) : '';
+  if (!filas.length) { notify('Con lo que retiraste, el sistema ya no espera más en esta posición: no hay diferencia.'); return; }
+  if (!confirm(`¿La posición ${pos} quedó vacía de ${l.producto}?\n\nSe retiene lo que el sistema todavía esperaba ahí y se genera un recuento. Retiraste ${trunc2(cant)} ${unidad}.`)) return;
+  const quien = reaproResponsable() || null;
+  try {
+    const rows = filas.map(f => ({ cliente_id: CLIENT_ID, codigo: l.codigo, producto: l.producto, pos, tipo: 'faltante',
+      cantidad_informada: f.cantidad, lote: f.lote || null, venc: f.venc || null, informado_por: quien, origen: 'picking ' + (l.ops || []).join(', ') }));
+    const res = await supabase('stock_diferencias', 'POST', rows);
+    (Array.isArray(res) && res.length ? res : rows.map(x => ({ ...x, created_at: new Date().toISOString(), estado: 'pendiente' }))).forEach(x => DIFS.push(x));
+  } catch (e) { notify('No se pudo registrar el faltante: ' + e.message, true); return; }
+  try { reaproInvalidar(); } catch (_) {}
+  l.cant_real = cant; l.lote_real = l.lote_real || l.lote_sug || '';
+  l.picked = cant > 0; l.faltante = true;
+  l.editado = Math.abs(cant - (+l.cant || 0)) > 0.0005;
+  const falta = +((+l.cant || 0) - cant).toFixed(3);
+  notify(`⚠ ${l.producto}: retenido en ${pos} · recuento pendiente${falta > 0.0005 ? `. A la OP le faltan ${trunc2(falta)} ${unidad}: buscalo en otra posición.` : ''}`);
+  pedGuiaAvanzar();
+}
+
+function difRecontarFaltante(d) {
+  const motivos = ['Faltante', 'Rotura', 'Error de carga', 'Otro'];
+  difModal(`🔢 Recuento · ${d.pos}`, `
+    <div style="font-size:13px;margin-bottom:6px"><b>${d.producto || d.codigo}</b> <span style="font-family:var(--font-mono);font-size:10px;color:var(--text2)">${d.codigo}</span>${d.lote ? ` · lote <b>${d.lote}</b>` : ''}</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Contá cuánto hay de este producto y lote en <b>${d.pos}</b>. Si lo encontraste en otra posición, cargala abajo.</div>
+    ${difCampo(`Cantidad encontrada en ${d.pos}`, `<input id="dif-cont" type="number" min="0" step="any" ${DIF_IN}>`)}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      ${difCampo('Encontrado en otra posición', `<input id="dif-pos2" ${DIF_IN} placeholder="Ej: B13.1 (opcional)" oninput="this.value=this.value.toUpperCase()">`)}
+      ${difCampo('Cantidad ahí', `<input id="dif-cant2" type="number" min="0" step="any" ${DIF_IN}>`)}
+    </div>
+    ${difCampo('Motivo si falta mercadería', `<select id="dif-mot" ${DIF_IN}>${motivos.map(m => `<option>${m}</option>`).join('')}</select>`)}
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn btn-ghost" style="flex:1" onclick="difCerrar()">Cancelar</button>
+    <button class="btn btn-green" style="flex:1" id="dif-ok" onclick="difRecontarFaltanteGuardar(${d.id})">✓ Confirmar recuento</button></div>`);
+  setTimeout(() => document.getElementById('dif-cont')?.focus(), 50);
+}
+async function difRecontarFaltanteGuardar(id) {
+  const d = DIFS.find(x => String(x.id) === String(id)); if (!d) return;
+  const vc = document.getElementById('dif-cont').value;
+  if (vc === '') { notify('Cargá la cantidad encontrada en la posición (0 si no hay nada)', true); return; }
+  const ret = +d.cantidad_informada || 0;
+  let a = Math.max(0, +vc || 0);
+  const pos2 = (document.getElementById('dif-pos2').value || '').trim().toUpperCase();
+  let b = Math.max(0, +document.getElementById('dif-cant2').value || 0);
+  const motivo = document.getElementById('dif-mot').value;
+  if (b > 0 && !lomParsePos(pos2)) { notify('La otra posición no es válida (ej: B13.1)', true); return; }
+  if (b > 0 && pos2 === String(d.pos).toUpperCase()) { notify('La otra posición es la misma: sumalo en la cantidad encontrada', true); return; }
+  let extra = 0;
+  if (a + b > ret + 0.0005) { extra = +(a + b - ret).toFixed(3); a = Math.min(a, ret); b = Math.min(b, +(ret - a).toFixed(3)); }
+  const baja = +Math.max(0, ret - a - b).toFixed(3);
+  const unidad = (typeof lomUnidadDe === 'function') ? lomUnidadDe(d.codigo) : '';
+  const resumen = [a > 0 ? `${trunc2(a)} vuelven a disponible en ${d.pos}` : '', b > 0 ? `${trunc2(b)} se mueven a ${pos2}` : '',
+    baja > 0 ? `${trunc2(baja)} ${unidad} se dan de baja (${motivo})` : ''].filter(Boolean).join('\n· ');
+  if (!confirm(`Resultado del recuento:\n· ${resumen || 'sin cambios'}\n\n¿Confirmar?`)) return;
+  const btn = document.getElementById('dif-ok'); if (btn) btn.disabled = true;
+  const quien = reaproResponsable() || null;
+  const resultado = [a > 0 ? 'aparecio' : '', b > 0 ? 'movido' : '', baja > 0 ? 'baja' : ''].filter(Boolean).join('+') || 'sin_cambios';
+  try {
+    const r = await supabase(`stock_diferencias?id=eq.${d.id}&estado=eq.pendiente`, 'PATCH', { estado: 'resuelta', resultado,
+      cantidad_contada: a, pos_encontrada: b > 0 ? pos2 : null, cantidad_otra: b || null, motivo: baja > 0 ? motivo : null,
+      resuelto_por: quien, resuelto_at: new Date().toISOString() });
+    if (!Array.isArray(r) || !r.length) throw new Error('el recuento ya fue cargado por otra persona');
+    try {
+      if (b > 0) await difMover(d, pos2, b);
+      if (baja > 0) await difBaja(d, baja, motivo);
+    } catch (e) {
+      await supabase(`stock_diferencias?id=eq.${d.id}`, 'PATCH', { estado: 'pendiente', resultado: null, resuelto_por: null, resuelto_at: null }).catch(() => {});
+      throw e;
+    }
+    DIFS = DIFS.filter(x => String(x.id) !== String(d.id));
+    difCerrar();
+    notify(`✓ ${d.producto || d.codigo}: recuento cargado${extra > 0 ? ` · contaste ${trunc2(extra)} más de lo retenido: si hay sobrante, registralo con ajuste` : ''}`);
+    try { reaproInvalidar(); renderReaprovisionamiento(); renderStock && renderStock(); lomPaint && lomPaint(); } catch (_) {}
+  } catch (e) {
+    notify('No se pudo guardar el recuento: ' + e.message, true);
+    if (btn) btn.disabled = false;
+  }
+}
+// Fila real de la posición para ese código y lote (materializa la virtual si hace falta).
+async function difFilaPos(cod, pos, lote) {
+  pos = String(pos).toUpperCase();
+  const ml = (a, b) => String(a || '').trim().toUpperCase() === String(b || '').trim().toUpperCase();
+  let u = lomUbicaciones.find(x => String(x.posicion || '').toUpperCase() === pos && x.codigo === cod && ml(x.lote, lote));
+  if (u) return u;
+  const v = ((lomUbiPorPos() || {})[pos] || []).find(x => x.codigo === cod && ml(x.lote, lote));
+  if (v && v._fromStock && typeof lomMaterializarUbi === 'function') return await lomMaterializarUbi(v);
+  return v || null;
+}
+async function difDescontarPos(cod, pos, lote, cant) {
+  const u = await difFilaPos(cod, pos, lote);
+  if (!u || !u.id) throw new Error(`no se encontró ${cod} lote ${lote || 's/lote'} en ${pos}`);
+  const rem = +((+u.cantidad || 0) - cant).toFixed(3);
+  if (rem <= 0.0005) { await supabase(`stock_ubicaciones?id=eq.${u.id}`, 'DELETE'); lomUbicaciones = lomUbicaciones.filter(x => x.id !== u.id); }
+  else { await supabase(`stock_ubicaciones?id=eq.${u.id}`, 'PATCH', { cantidad: rem }); u.cantidad = rem; }
+  return u;
+}
+const difFecha = () => new Date().toLocaleString('es-AR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' });
+async function difMover(d, destino, cant) {
+  const u = await difDescontarPos(d.codigo, d.pos, d.lote, cant);
+  await lomSincronizarUbicacion(d.codigo, d.producto, destino, cant, d.lote || '', u.fecha_vencimiento || d.venc || null);
+  const h = { tipo: 'movimiento', codigo: d.codigo, producto: d.producto, rack: destino, cantidad: cant, proveedor: '', responsable: opResponsable(),
+    obs: `Recuento: estaba en ${destino}, no en ${d.pos} · lote ${d.lote || '—'} (corrección de ubicación)`, fecha: difFecha() };
+  historial.unshift(h); await saveHistorialItem(h); saveLocal && saveLocal();
+}
+async function difBaja(d, cant, motivo) {
+  await difDescontarPos(d.codigo, d.pos, d.lote, cant);
+  const ml = (a, b) => String(a || '').trim().toUpperCase() === String(b || '').trim().toUpperCase();
+  const lt = lotes.find(x => x.codigo === d.codigo && ml(x.lote, d.lote));
+  if (lt) {
+    const rem = +((+lt.cantidad || 0) - cant).toFixed(3);
+    const idOk = lt.id != null && !String(lt.id).startsWith('tmp-');
+    if (rem <= 0.0005) { if (idOk) await supabase(`stock_lotes?id=eq.${lt.id}`, 'DELETE'); lotes = lotes.filter(x => x.id !== lt.id); }
+    else { if (idOk) await supabase(`stock_lotes?id=eq.${lt.id}`, 'PATCH', { cantidad: rem }); lt.cantidad = rem; }
+    saveLotesLocal && saveLotesLocal();
+  }
+  const it = stock[d.codigo];
+  if (it) { it.cantidad = Math.max(0, +((+it.cantidad || 0) - cant).toFixed(3)); it.ultimoMov = difFecha(); await saveStockItem(it); }
+  const h = { tipo: 'egreso', codigo: d.codigo, producto: d.producto, rack: d.pos, cantidad: cant, proveedor: '', responsable: opResponsable(),
+    obs: `Baja por recuento (${motivo}) · faltante en picking · lote ${d.lote || '—'} · informó ${d.informado_por || '—'}`, fecha: difFecha() };
+  historial.unshift(h); await saveHistorialItem(h); saveLocal && saveLocal();
+}
 
 function renderReaproHistorial(cont, q) {
   let lista = reaproRegs.slice();
@@ -11325,6 +11656,7 @@ function renderReaprovisionamiento() {
     renderReaprovisionamiento._cargando = true;
     reaproCargarRegs().then(() => { renderReaprovisionamiento._cargando = false; renderReaprovisionamiento(); if (typeof actualizarBadges === 'function') actualizarBadges(); });
   }
+  if (!_difsListos && !difCargar._c) { difCargar._c = true; difCargar().then(() => { difCargar._c = false; if (_difsListos) renderReaprovisionamiento(); }); }
   const q = (document.getElementById('reapro-search')?.value || '').toLowerCase().trim();
   const todas = reaproCalcular(true);
   reaproCerrarResueltos(todas).then(() => { if (typeof actualizarBadges === 'function') actualizarBadges(); });
@@ -11338,12 +11670,12 @@ function renderReaprovisionamiento() {
   const leidasHTML = leidas.length ? `<div style="margin-top:16px;font-size:11px;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">Leídas · esperando reposición (${leidas.length})</div>` +
     leidas.map(r => { const a = abiertos[r.codigo]; return `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:6px;opacity:.75">
       <div style="flex:1;min-width:180px"><b>${r.producto}</b> <span style="font-family:var(--font-mono);font-size:10px;color:var(--text2)">${r.codigo}</span></div>
-      <span style="font-size:11px;color:var(--text2)">✓ leído por <b>${a.leido_por || '—'}</b> · ${reaproFechaHora(a.leido_at)}</span>
+      <span style="font-size:11px;color:var(--text2)">✓ leído por <b>${a.leido_por || '—'}</b> · ${reaproFechaHora(a.leido_at)}${a.verif_cero === 'coincide' ? ' · <span style="color:var(--green)">pallet en 0 ✓</span>' : a.verif_cero === 'hay_mercaderia' ? ' · <span style="color:var(--yellow)">había mercadería → recuento</span>' : ''}</span>
       ${r.sugerido ? `<button class="rack-tag rack-tag-btn" style="font-size:10px" onclick="lomIrAPosicion('${r.sugerido.pos}')">📍 ${r.sugerido.pos}</button>` : ''}
     </div>`; }).join('') : '';
 
   if (!lista.length) {
-    cont.innerHTML = `<div class="empty-state" style="padding:40px 0;text-align:center">
+    cont.innerHTML = difHTML() + `<div class="empty-state" style="padding:40px 0;text-align:center">
       <div style="font-size:40px;line-height:1">\u2713</div>
       <div style="margin-top:8px;font-weight:600">Zona de picking abastecida</div>
       <div style="font-size:12px;color:var(--text2);margin-top:4px">No hay alertas nuevas de reposici\u00f3n a nivel 1${q ? ' para esa b\u00fasqueda' : ''}.</div>
@@ -11352,7 +11684,7 @@ function renderReaprovisionamiento() {
   }
 
   const unidad = c => (typeof lomUnidadDe === 'function') ? lomUnidadDe(c) : '';
-  cont.innerHTML = lista.map(r => {
+  cont.innerHTML = difHTML() + lista.map(r => {
     const sug = r.sugerido;
     const critTxt = 'FEFO \u00b7 vence primero';
     const critCol = r.esENV ? 'var(--cyan)' : 'var(--green)';
@@ -11379,7 +11711,14 @@ function renderReaprovisionamiento() {
           <div style="font-size:11px;color:var(--text2);font-family:var(--font-mono);margin-top:2px">${r.codigo} \u00b7 ${r.esENV ? 'Insumo' : 'Materia prima'}</div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-          <button class="btn btn-green" style="font-size:12px;padding:6px 14px" onclick="reaproMarcarLeido('${r.codigo}')" title="Registrar que la alerta fue vista">✓ Leído</button>
+          ${r.estado === 'agotado'
+            ? `<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">
+                 <span style="font-size:11px;color:var(--text2);text-align:center">¿El pallet quedó en 0?</span>
+                 <div style="display:flex;gap:6px">
+                   <button class="btn btn-green" style="font-size:12px;padding:6px 12px" onclick="reaproConfirmarCero('${r.codigo}')" title="Físicamente no hay nada: coincide con el sistema">✓ Sí, está en 0</button>
+                   <button class="btn" style="font-size:12px;padding:6px 12px;border:1px solid var(--yellow);color:var(--yellow)" onclick="reaproHayMercaderia('${r.codigo}')" title="Hay mercadería: se genera un recuento">⚠ No, hay mercadería</button>
+                 </div></div>`
+            : `<button class="btn btn-green" style="font-size:12px;padding:6px 14px" onclick="reaproMarcarLeido('${r.codigo}')" title="Registrar que la alerta fue vista">✓ Leído</button>`}
           <div style="background:var(--bg3);border-radius:8px;padding:6px 12px;text-align:center;min-width:92px">
             <div style="font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:.5px">Picking (niv 1)</div>
             <div style="font-weight:800;font-size:15px;color:${r.estado === 'agotado' ? 'var(--red)' : 'var(--yellow)'}">${trunc2(r.picking)} ${unidad(r.codigo)}</div>
