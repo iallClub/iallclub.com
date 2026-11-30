@@ -2008,7 +2008,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-11-29c';
+const BUILD = '2026-11-30b';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -6340,23 +6340,6 @@ renderAll();
   </div>
 </div>
 
-<!-- ═══ MODAL: Mercadería en Producción · sobrante → posición del DP (2026-11-29) ═══ -->
-<div class="modal-overlay" id="ped-mp-modal">
-  <div class="modal" style="max-width:620px">
-    <div class="modal-header"><h3 id="ped-mp-title">Mercadería en Producción</h3><span class="modal-close" onclick="closeM('ped-mp-modal')">✕</span></div>
-    <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Ítems de la OP:</div>
-    <div id="ped-mp-items" style="margin-bottom:12px"></div>
-    <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Sobrante contado (lo que no se usó en la línea), con su posición en el DP (T1.1–T20.1 / U1.1–U20.1):</div>
-    <div style="display:grid;grid-template-columns:2fr 0.8fr 0.9fr 1fr 1fr;gap:6px;font-size:11px;color:var(--text2);margin-bottom:4px"><span>Ítem</span><span>Cantidad</span><span>Posición</span><span>Lote</span><span>Vto.</span></div>
-    <div id="ped-mp-rows"></div>
-    <button class="btn btn-ghost" style="margin:6px 0 12px" onclick="pedMPAgregarFila()">+ Otra ubicación</button>
-    <div style="display:flex;gap:10px">
-      <button class="btn btn-ghost" style="flex:1" onclick="closeM('ped-mp-modal')">Cancelar</button>
-      <button class="btn btn-green" style="flex:1" onclick="pedMPConfirmar()">✓ Ubicar en DP</button>
-    </div>
-  </div>
-</div>
-
 <!-- ═══ MODAL: Tareas de búsqueda en DP (OP nuevas con stock en DP) ═══ -->
 <div class="modal-overlay" id="ped-tareas-dp-modal">
   <div class="modal" style="max-width:560px">
@@ -9713,7 +9696,7 @@ function pedNormalizar(r) {
     dp_asignado: r.dp_asignado == null ? null : parse(r.dp_asignado), items_orig: r.items_orig == null ? null : parse(r.items_orig),
     pt_codigo: r.pt_codigo || null, pt_producto: r.pt_producto || null, pt_cantidad: r.pt_cantidad == null ? null : +r.pt_cantidad,
     producto_fabricar: r.pt_producto ? `${r.pt_codigo ? r.pt_codigo + ' · ' : ''}${r.pt_producto}${r.pt_cantidad ? ' ×' + (+r.pt_cantidad) : ''}` : undefined,
-    dp_pos: r.dp_pos || null, sobrante: parse(r.sobrante),
+    dp_pos: r.dp_pos || null, sobrante: r.sobrante == null || r.sobrante === '' ? null : parse(r.sobrante),
     staging_pos: r.staging_pos || s0.staging_pos || null,   // recuperar de la columna o del ítem
     ts_staging: r.ts_staging || s0.ts_staging || null };
 }
@@ -9752,7 +9735,7 @@ function pedCardHTML(p) {
             ? `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}',{enMP:true})" style="border-color:var(--green);color:var(--green)">✓ Control OK → MP</button>`
             : `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`}`
       : p.estado === 'mp'
-      ? `<button onclick="event.stopPropagation();pedMPAbrir('${p.id}')" style="border-color:#f97316;color:#f97316">📦 Sobrante → DP</button>
+      ? `<span style="font-size:11px;color:#f97316">🏭 En producción · Marcos carga el sobrante en Producción</span>
          <button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>`
       : `<span style="font-size:11px;color:var(--green)">✓ Finalizado</span>`;
   const stgPos = p.staging_pos ? `<span class="ped-chip" style="background:rgba(139,92,246,.15);color:var(--purple);margin-left:6px" title="Posición de staging">📍 ${p.staging_pos}</span>` : '';
@@ -11718,62 +11701,6 @@ function pedOKConfirmar(id) {
   pedCerrarOP(id, { enMP: true });   // control OK: descuenta DG y deja la OP en Mercadería en Producción
 }
 
-
-// ═══ Mercadería en Producción → sobrante a DP (2026-11-29) ═══
-let _pedMPOp = null, _pedMPRows = [];
-function pedMPAbrir(id) {
-  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
-  if (p.estado !== 'mp') { notify('La OP todavía no está en Mercadería en Producción', true); return; }
-  _pedMPOp = p; _pedMPRows = [];
-  document.getElementById('ped-mp-title').textContent = `Mercadería en Producción · ${p.n_op}`;
-  document.getElementById('ped-mp-items').innerHTML = p.items.map(i =>
-    `<div style="font-size:12px">${i.codigo} · ${i.producto} <span style="color:var(--text2)">(OP ×${trunc2(i.cantidad)})</span></div>`).join('');
-  document.getElementById('ped-mp-rows').innerHTML = '';
-  pedMPAgregarFila();
-  document.getElementById('ped-mp-modal').classList.add('open');
-}
-function pedMPAgregarFila() {
-  const p = _pedMPOp; if (!p) return;
-  const libres = Array.from((typeof lomPosicionesDeZona === 'function') ? lomPosicionesDeZona('DP') : []);
-  libres.sort((a, b) => pedOrdenPos(a) - pedOrdenPos(b));
-  const ocup = pedDPOcupadas(p.id);
-  const idx = _pedMPRows.length;
-  _pedMPRows.push({ codigo: (p.items[0] || {}).codigo || '', cantidad: '', pos: libres[0] || '', lote: '', venc: '' });
-  const row = document.createElement('div');
-  row.style.cssText = 'display:grid;grid-template-columns:2fr 0.8fr 0.9fr 1fr 1fr;gap:6px;margin-bottom:6px';
-  row.innerHTML = `
-    <select onchange="_pedMPRows[${idx}].codigo=this.value">${p.items.map(i => `<option value="${i.codigo}">${i.codigo} · ${i.producto}</option>`).join('')}</select>
-    <input type="number" step="any" min="0" placeholder="cant." oninput="_pedMPRows[${idx}].cantidad=this.value">
-    <select onchange="_pedMPRows[${idx}].pos=this.value">${libres.map(pos => `<option value="${pos}">${pos}${ocup[pos] ? ' (ocupada)' : ''}</option>`).join('')}</select>
-    <input placeholder="lote" oninput="_pedMPRows[${idx}].lote=this.value">
-    <input type="date" onchange="_pedMPRows[${idx}].venc=this.value">`;
-  document.getElementById('ped-mp-rows').appendChild(row);
-}
-async function pedMPConfirmar() {
-  const p = _pedMPOp; if (!p) return;
-  const filas = _pedMPRows.map(r => ({ ...r, cantidad: +r.cantidad || 0 })).filter(r => r.cantidad > 0 && r.pos);
-  if (!filas.length) { notify('Cargá al menos una cantidad y su posición', true); return; }
-  const ocup = pedDPOcupadas(p.id);
-  const choque = filas.filter(r => ocup[r.pos]).map(r => r.pos);
-  if (choque.length && !confirm(`Posiciones ocupadas: ${choque.join(', ')}. ¿Ubicar igual?`)) return;
-  const dep = (DEPOSITOS || []).find(d => String(d.codigo).toUpperCase() === 'DP') || { codigo: 'DP' };
-  const usuario = (typeof respActual === 'function' ? respActual() : '') || null;
-  const info = r => (p.items.find(i => i.codigo === r.codigo) || {});
-  const movs = filas.map(r => dpiFilaMovimiento(CLIENT_ID, dep, {
-    tipo: 'ingreso_sobrante', codigo: r.codigo, producto: info(r).producto || '', lote: r.lote,
-    fecha_vencimiento: r.venc || null, cantidad: r.cantidad, unidad: info(r).unidad || '',
-    ref: p.n_op, obs: `Sobrante ${p.n_op} → ${r.pos}`, usuario }));
-  try { await supabase('dp_movimientos', 'POST', movs); }
-  catch (e) { notify('⚠ No se pudo registrar el sobrante en DP: ' + String((e && e.message) || e).slice(0, 200), true); return; }
-  p.sobrante = filas.map(r => ({ codigo: r.codigo, producto: info(r).producto || '', cantidad: r.cantidad, pos: r.pos, lote: r.lote || '', venc: r.venc || null }));
-  p.dp_pos = p.sobrante[0].pos;
-  p.estado = 'finalizado';
-  await pedGuardar(p, { estado: 'finalizado', sobrante: JSON.stringify(p.sobrante), dp_pos: p.dp_pos });
-  _pedMPOp = null; _pedMPRows = [];
-  closeM('ped-mp-modal'); pedPintarKanban();
-  try { if (DEP_VISTA) dpiRecargar('stkDep'); } catch (_) {}
-  notify(`✓ Sobrante de ${p.n_op} ubicado en DP (${filas.length} ubicación/es).`);
-}
 
 // Tareas de búsqueda en DP: OP pendientes que toman mercadería del DP
 function pedTareasDPAbrir() {
@@ -15131,6 +15058,8 @@ function dpiCalcular(ops, movs, unidades, dep) {
   const todos = [];
   (ops || []).forEach(op => {
     if (dpiDestinoDe(op) !== cod) return;
+    // Circuito 2026-11-30: la OP va a Mercadería en Producción; al DP entra solo el sobrante (dp_movimientos).
+    if (op.estado === 'mp' || (op.sobrante != null && op.sobrante !== '')) return;
     if (!op.cerrado_at || new Date(op.cerrado_at).getTime() < desde) return;
     dpiParse(op.consumo).forEach(cx => {
       const q = +cx.cantidad || 0;
@@ -15144,7 +15073,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
     const q = +m.cantidad || 0;
     if (!m.codigo || !q) return;
     todos.push({ codigo: m.codigo, producto: m.producto || '', lote: m.lote || '', venc: m.fecha_vencimiento || dpiVencDeLote(m.lote),
-      cantidad: q, fecha: m.fecha || m.created_at, ref: m.ref || '', unidad: m.unidad || '' });
+      cantidad: q, fecha: m.fecha || m.created_at, ref: m.ref || '', unidad: m.unidad || '', ubi: m.ubicacion || '' });
   });
   const porCod = {};
   todos.forEach(m => {
@@ -15155,7 +15084,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
     const k = dpiNormLote(m.lote);
     const l = a.lotes[k] = a.lotes[k] || { lote: String(m.lote || '').trim(), venc: null, entradas: [], salidas: 0 };
     if (!l.venc && m.venc) l.venc = m.venc;
-    if (m.cantidad > 0) l.entradas.push({ cant: m.cantidad, fecha: m.fecha, ref: m.ref, origen: m.origen });
+    if (m.cantidad > 0) l.entradas.push({ cant: m.cantidad, fecha: m.fecha, ref: m.ref, origen: m.origen, ubi: m.ubi });
     else l.salidas += -m.cantidad;
   });
   const out = [];
@@ -15174,7 +15103,7 @@ function dpiCalcular(ops, movs, unidades, dep) {
       if (!(cantidad > 0.0005)) return;
       const ingreso = quedan[0].fecha;
       lotes.push({ lote: l.lote, venc: l.venc, cantidad, ingreso, ops: [...new Set(quedan.map(e => e.ref).filter(Boolean))],
-        origenes: [...new Set(quedan.map(e => e.origen).filter(Boolean))], plazo: dpiPlazo(ingreso, l.venc, dep) });
+        origenes: [...new Set(quedan.map(e => e.origen).filter(Boolean))], ubis: [...new Set(quedan.map(e => e.ubi).filter(Boolean))], plazo: dpiPlazo(ingreso, l.venc, dep) });
     });
     if (!lotes.length) return;
     // Orden de uso: FEFO, y a igual vto (o sin vto) FIFO por ingreso al depósito.
@@ -15250,7 +15179,7 @@ function dpiFiltrados(rootId) {
   if (st.filtro === 'devolver') arts = arts.filter(a => a.estado !== 'ok');
   if (q) arts = arts.filter(a =>
     String(a.codigo).toLowerCase().includes(q) || String(a.producto).toLowerCase().includes(q) ||
-    a.lotes.some(l => String(l.lote).toLowerCase().includes(q) || l.ops.some(o => String(o).toLowerCase().includes(q))));
+    a.lotes.some(l => String(l.lote).toLowerCase().includes(q) || (l.ubis || []).some(u => String(u).toLowerCase().includes(q)) || l.ops.some(o => String(o).toLowerCase().includes(q))));
   return arts;
 }
 
@@ -15313,6 +15242,7 @@ function dpiRender(rootId) {
         <span class="dpi-l-num">${dpiEsc(l.lote || 's/lote')}</span>
         <span class="dpi-l-cant">${dpiNum(l.cantidad)} ${u}</span>
         <span class="${col}">⏳ ${vtxt}</span>
+        ${(l.ubis || []).length ? `<span style="color:#f97316">📍 ${l.ubis.map(dpiEsc).join(', ')}</span>` : ''}
         <span class="dpi-muted" title="Ingreso: ${dpiFechaHora(l.ingreso)}">${est}</span>
         ${l.ops.length ? `<span class="dpi-muted">${l.ops.map(dpiEsc).join(', ')}${l.origenes.length ? ' · desde ' + l.origenes.map(dpiEsc).join(', ') : ''}</span>` : ''}
         <span style="margin-left:auto">${dpiPlazoHTML(l.plazo)}</span>
@@ -15323,7 +15253,7 @@ function dpiRender(rootId) {
       <td><span class="dpi-cod">${cod}</span></td>
       <td class="dpi-wrapcell"><span class="dpi-dot ${a.estado}"></span>${dpiEsc(a.producto)}
         <span class="dpi-link" onclick="dpiToggle('${rootId}',${i})">▸ ${a.lotes.length} lote${a.lotes.length > 1 ? 's' : ''}</span></td>
-      <td><span class="dpi-ubi">${dpiEsc(dep.codigo)}</span></td>
+      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-ubi">${dpiEsc(x)}</span>`).join(' ') : `<span class="dpi-ubi">${dpiEsc(dep.codigo)}</span>`; })()}</td>
       <td><span class="dpi-cant">${dpiNum(a.cantidad)}</span> <span class="dpi-muted">${u}</span></td>
       <td class="dpi-muted">${dpiFechaHora(a.ultimoMov)}</td>
     </tr>
@@ -15343,7 +15273,7 @@ function dpiExcel(rootId) {
   lista.forEach(a => a.lotes.forEach(l => {
     const r = { 'Código': a.codigo, 'Producto': a.producto, 'Ubicación': st.dep.codigo, 'Lote': l.lote || '',
       'Vencimiento': l.venc ? dpiFecha(l.venc) : '', 'Cantidad': dpiTrunc2(l.cantidad), 'Unidad': a.unidad || '',
-      'Ingreso': dpiFechaHora(l.ingreso), 'OP de origen': l.ops.join(', ') };
+      'Posición': (l.ubis || []).join(', '), 'Ingreso': dpiFechaHora(l.ingreso), 'OP de origen': l.ops.join(', ') };
     if (conPlazo) {
       r['Devolver antes de'] = l.plazo ? dpiFechaHora(l.plazo.limite) : '';
       r['Estado plazo'] = l.plazo ? (l.plazo.estado === 'fuera' ? 'Plazo vencido (requiere Calidad)' : l.plazo.estado === 'prox' ? 'Devolver en ≤ 24 h' : 'En plazo') : '';
@@ -15622,10 +15552,7 @@ async function dpoLibre(dep, excluirId) {
     if (dpiDestinoDe(p) !== String(dep.codigo).toUpperCase()) return;
     const asig = Array.isArray(p.dp_asignado) ? p.dp_asignado : [];
     if (p.estado !== 'finalizado') { asig.forEach(a => sumar(a.codigo, a.lote, a.cantidad)); return; }
-    if (!desde || !p.cerrado_at || new Date(p.cerrado_at).getTime() < desde) return;   // OP viejas: no forman OPT
-    if (terminadas.has(String(p.id))) return;
-    (p.consumo || []).forEach(c => sumar(c.codigo, c.lote, c.cantidad));
-    asig.forEach(a => sumar(a.codigo, a.lote, a.cantidad));
+    // OP finalizadas: ya no comprometen stock del DP (la pestaña OPT quedó sin uso desde 2026-11-30).
   });
   const libre = {};
   arts.forEach(a => a.lotes.forEach(l => {   // a.lotes viene en orden FEFO
@@ -15651,7 +15578,7 @@ function dpoAsignar(p, libre) {
   });
   p.items_orig = orig; p.dp_asignado = asig; p.items = items;
   if (!items.length && orig.length) {   // todo cubierto con el DP: no hay nada que preparar en depósito
-    p.estado = 'finalizado'; p.cerrado_at = new Date().toISOString(); p.consumo = [];
+    p.estado = 'mp'; p.cerrado_at = new Date().toISOString(); p.consumo = [];
     p.cerrado_por = p.preparado_por = `Cubierta con stock de ${p.destino}`;
   }
   return asig;
@@ -15677,7 +15604,7 @@ async function dpoAsignarPendientes() {
       if (!libres[dep.codigo]) libres[dep.codigo] = await dpoLibre(dep);
       dpoAsignar(p, libres[dep.codigo]);
       const patch = { items: JSON.stringify(p.items), dp_asignado: JSON.stringify(p.dp_asignado), items_orig: JSON.stringify(p.items_orig) };
-      if (p.estado === 'finalizado') Object.assign(patch, { estado: 'finalizado', cerrado_at: p.cerrado_at, cerrado_por: p.cerrado_por, preparado_por: p.preparado_por, consumo: '[]' });
+      if (p.estado === 'mp') Object.assign(patch, { estado: 'mp', cerrado_at: p.cerrado_at, cerrado_por: p.cerrado_por, preparado_por: p.preparado_por, consumo: '[]' });
       await pedGuardar(p, patch, { silencioso: true });
       const r = dpoResumen(p); if (r) notify(`♻ ${p.n_op}: ${r}`);
     }
@@ -15702,7 +15629,7 @@ async function pedCambiarDestino(id, valor) {
       try {
         dpoAsignar(p, await dpoLibre(dpoDep(valor), p.id));
         Object.assign(_patch, { items: JSON.stringify(p.items), dp_asignado: JSON.stringify(p.dp_asignado), items_orig: JSON.stringify(p.items_orig) });
-        if (p.estado === 'finalizado') Object.assign(_patch, { estado: 'finalizado', cerrado_at: p.cerrado_at, cerrado_por: p.cerrado_por, preparado_por: p.preparado_por, consumo: '[]' });
+        if (p.estado === 'mp') Object.assign(_patch, { estado: 'mp', cerrado_at: p.cerrado_at, cerrado_por: p.cerrado_por, preparado_por: p.preparado_por, consumo: '[]' });
       } catch (e) { console.warn('[DP primero]', e); }
     }
   }
