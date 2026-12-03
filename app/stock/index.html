@@ -893,6 +893,9 @@
   body.solo-lectura [onclick*="pedGuiaIniciar("],
   body.solo-lectura [onclick*="pedMover("],
   body.solo-lectura [onclick*="pedCerrarOP("],
+  body.solo-lectura [onclick*="pedPrepListo("],
+  body.solo-lectura [onclick*="pedRetomarRuta("],
+  body.solo-lectura [onclick*="pedControlOK("],
   body.solo-lectura [onclick*="pedVolverARack("],
   body.solo-lectura [onclick*="pedElegirStaging("],
   body.solo-lectura [onclick*="pedConfirmarStaging("],
@@ -904,7 +907,8 @@
   body.solo-lectura [onclick*="posFichaIrMapa(true)"] { display: none !important; }
   /* Solo lectura CON permiso de cargar OP nuevas (modulo_permisos.acciones: op_nueva) */
   body.solo-lectura.ro-op-nueva [onclick*="pedAbrirNueva("],
-  body.solo-lectura.ro-op-nueva [onclick*="pedAbrirImport("] { display: inline-block !important; }
+  body.solo-lectura.ro-op-nueva [onclick*="pedAbrirImport("],
+  body.solo-lectura.ro-op-nueva [onclick*="pedControlOK("] { display: inline-block !important; }
   /* Ingreso por pallets (Lomoro): lote, vencimiento y ubicación se cargan pallet por pallet */
   #modal.pallet-mode #m-lote-manual-wrap, #modal.pallet-mode #m-ubi-wrap { display: none !important; }
   #m-pallet-wrap { display: none; }
@@ -1923,7 +1927,7 @@ function iallTokenSesion() {
   } catch (e) { return null; }
 }
 async function supabase(path, method='GET', body=null) {
-  const _permitidoRO = (typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP) && method === 'POST' && /^pedidos_deposito(\?|$)/.test(path);
+  const _permitidoRO = (typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP) && ((method === 'POST' && /^pedidos_deposito(\?|$)/.test(path)) || window._roCierreEnCurso === true);
   if (method !== 'GET' && typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA && !_permitidoRO) {
     soloLecturaAviso();
     throw new Error('Solo consulta: este usuario no puede modificar datos');
@@ -2008,7 +2012,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-11-30e';
+const BUILD = '2026-12-03c';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -9633,7 +9637,7 @@ function flxRenderRubros() {
 // ═══════════════════════════════════════════════════════════════════════════
 // PEDIDOS A DEPÓSITO — #3 Kanban · #4 optimizador de picking · #5 staging visual
 //   Tabla Supabase: pedidos_deposito (cliente_id, n_op, fecha_op, estado, items jsonb, staging jsonb, created_at)
-//   estado: 'pendiente' | 'proceso' | 'finalizado'
+//   estado: 'pendiente' | 'proceso' | 'preparado' | 'mp' | 'finalizado'
 //   items:   [{ codigo, producto, cantidad }]
 //   staging: [{ codigo, producto, cantidad, pos, lote }]  (lo ya preparado; NO descuenta stock hasta cerrar)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -9698,6 +9702,7 @@ function pedNormalizar(r) {
     dp_asignado: r.dp_asignado == null ? null : parse(r.dp_asignado), items_orig: r.items_orig == null ? null : parse(r.items_orig),
     pt_codigo: r.pt_codigo || null, pt_producto: r.pt_producto || null, pt_cantidad: r.pt_cantidad == null ? null : +r.pt_cantidad,
     producto_fabricar: r.pt_producto ? `${r.pt_codigo ? r.pt_codigo + ' · ' : ''}${r.pt_producto}${r.pt_cantidad ? ' ×' + (+r.pt_cantidad) : ''}` : undefined,
+    ruta: r.ruta || null,
     dp_pos: r.dp_pos || null, sobrante: r.sobrante == null || r.sobrante === '' ? null : parse(r.sobrante),
     staging_pos: r.staging_pos || s0.staging_pos || null,   // recuperar de la columna o del ítem
     ts_staging: r.ts_staging || s0.ts_staging || null };
@@ -9711,7 +9716,9 @@ function renderPedidos() {
 function pedPintarKanban() {
   const cols = { pendiente:[], proceso:[], finalizado:[] };
   // 'mp' (Mercadería en Producción) se gestiona en Producción App; acá va con los finalizados de depósito.
-  pedidos.forEach(p => { (cols[p.estado === 'mp' ? 'finalizado' : p.estado] || cols.pendiente).push(p); });
+  pedidos.forEach(p => { (cols[(p.estado === 'mp' || p.estado === 'preparado') ? 'finalizado' : p.estado] || cols.pendiente).push(p); });
+  const _rk = p => p.estado === 'preparado' ? 0 : p.estado === 'mp' ? 1 : 2;
+  cols.finalizado.sort((a, b) => _rk(a) - _rk(b));
   Object.keys(cols).forEach(estado => {
     const cont = document.getElementById('ped-list-' + estado);
     const cnt = document.getElementById('ped-c-' + estado);
@@ -9727,15 +9734,26 @@ function pedCardHTML(p) {
   const nItems = p.items.length;
   const totalU = p.items.reduce((s,i)=>s+(+i.cantidad||0),0);
   const fecha = p.fecha_op ? p.fecha_op.split('-').reverse().join('/') : '—';
-  const preview = p.items.slice(0,3).map(i => `${i.producto} <span style="color:var(--text2)">×${trunc2(i.cantidad)}</span>`).join('<br>');
+  const _prep = {};
+  (p.staging || []).forEach(sx => { if (sx.real && !sx.faltante) _prep[sx.codigo] = +((_prep[sx.codigo] || 0) + (+sx.cantidad || 0)).toFixed(3); });
+  const _prepTxt = i => (_prep[i.codigo] != null && Math.abs(_prep[i.codigo] - (+i.cantidad || 0)) > 0.0005) ? ` <b style="color:#f97316" title="Cantidad real preparada por depósito">→ preparado ${trunc2(_prep[i.codigo])}</b>` : '';
+  const preview = p.items.slice(0,3).map(i => `${i.producto} <span style="color:var(--text2)">×${trunc2(i.cantidad)}</span>${_prepTxt(i)}`).join('<br>');
   const mas = nItems > 3 ? `<div style="color:var(--text2);font-size:11px;margin-top:2px">+${nItems-3} más…</div>` : '';
   const mov = p.estado === 'pendiente'
       ? `<span style="font-size:11px;color:var(--text2)">Pendiente de preparar</span>`
+      : (p.estado === 'proceso' && typeof tpEsOP === 'function' && tpEsOP(p))
+      ? `<button onclick="event.stopPropagation();pedVolverARack('${p.id}')" title="Devolver la mercadería a su posición de rack de origen">↩ Volver a rack</button>
+         <button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`
       : p.estado === 'proceso'
-      ? `<button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>
-         <button onclick="event.stopPropagation();pedVolverARack('${p.id}')" title="Devolver la mercadería a su posición de rack de origen">↩ Volver a rack</button>
+      ? `<button onclick="event.stopPropagation();pedVolverARack('${p.id}')" title="Devolver la mercadería a su posición de rack de origen">↩ Volver a rack</button>
+         ${(p.staging && p.staging.length) ? `<button onclick="event.stopPropagation();pedPrepListo('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Preparación lista</button>`
+           : pedRutaDe(p) ? `<button onclick="event.stopPropagation();pedRetomarRuta('${p.id}')" style="border-color:var(--cyan);color:var(--cyan)">▶ Retomar picking</button>`
+           : '<span style="font-size:11px;color:var(--text2)">En picking</span>'}`
+      : p.estado === 'preparado'
+      ? `<span style="font-size:11px;color:var(--cyan)">📦 Preparado · espera control de producción</span>
+         <button onclick="event.stopPropagation();pedQRMostrar('${p.id}')">🔳 QR</button>
          ${(p.destino || 'DP') === 'DP'
-            ? `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}',{enMP:true})" style="border-color:var(--green);color:var(--green)">✓ Control OK → MP</button>`
+            ? `<button onclick="event.stopPropagation();pedControlOK('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Control OK → MP</button>`
             : `<button onclick="event.stopPropagation();pedCerrarOP('${p.id}')" style="border-color:var(--green);color:var(--green)">✓ Cerrar OP</button>`}`
       : p.estado === 'mp'
       ? `<span style="font-size:11px;color:#f97316">✓ Entregado · 🏭 en producción</span>
@@ -10246,6 +10264,7 @@ function pedGenerarRuta() {
     l.cant_real = +l.cant || 0; l.lote_real = l.lote_sug; l.picked = false; l.editado = false;
   });
   pedRutaActual = { ops:ids, lineas, real:false, editada:false };
+  pedRutaGuardar(0);
   // Render ruta
   document.getElementById('ped-ruta-body').innerHTML = `
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px">Recorrido optimizado — ${lineas.length} paradas, ${ops.length} OP consolidadas. Un mismo producto puede salir de varias posiciones (FEFO: vence antes primero).</div>
@@ -10396,7 +10415,7 @@ function pedReservasStaging(excluir) {
   const ex = new Set((excluir || []).map(String));
   const res = {};
   pedidos.forEach(p => {
-    if (p.estado !== 'proceso' || ex.has(String(p.id))) return;
+    if (!pedEnStaging(p) || ex.has(String(p.id))) return;
     (p.staging || []).forEach(sx => {
       if (!sx || !sx.pos || sx.pos === 'SIN UBICAR' || sx.pos === '—' || sx.faltante) return;
       const k = `${sx.codigo}|${String(sx.pos).toUpperCase()}|${pedNormLote(sx.lote)}`;
@@ -10511,7 +10530,7 @@ function pedPosicionesStaging() {
 function pedStagingOcupadas() {
   const ocup = {};
   pedidos.forEach(p => {
-    if (p.estado === 'proceso' && p.staging_pos) ocup[String(p.staging_pos).toUpperCase()] = p.n_op;
+    if (pedEnStaging(p) && p.staging_pos) ocup[String(p.staging_pos).toUpperCase()] = p.n_op;
   });
   return ocup;
 }
@@ -10626,7 +10645,8 @@ async function pedEjecutarStaging(stagingPos) {
     p.estado = 'proceso';
     p.preparado_por = preparo || null;
     p.preparado_at = tsStaging;
-    const patchStg = { estado:'proceso', staging: JSON.stringify(p.staging), preparado_at: tsStaging };
+    p.ruta = null;
+    const patchStg = { estado:'proceso', staging: JSON.stringify(p.staging), preparado_at: tsStaging, ruta: null };
     if (preparo) patchStg.preparado_por = preparo;
     await pedGuardar(p, patchStg);
   }
@@ -10856,6 +10876,32 @@ function pedGuiaAvanzar() {
   try { if (typeof qrScanDetener === 'function') qrScanDetener(); } catch(e){}
   if (!pedGuiaState) return;
   pedGuiaState.idx++;
+  pedRutaGuardar(pedGuiaState.idx);
+  pedGuiaRender();
+}
+// ── Hoja de ruta guardada (2026-12-03): si se interrumpe, se retoma en la parada donde quedó ──
+// Se guarda en cada OP de la tanda (pedidos_deposito.ruta): paradas, lo retirado en cada una y la parada actual.
+function pedRutaGuardar(idx) {
+  const r = pedRutaActual; if (!r || !(r.ops || []).length) return;
+  r.idx = idx || 0;
+  const txt = JSON.stringify({ ops: r.ops, lineas: r.lineas, idx: r.idx, editada: !!r.editada, ts: new Date().toISOString(), por: (typeof respActual === 'function' ? respActual() : '') || '' });
+  pedidos.filter(p => r.ops.includes(String(p.id))).forEach(p => { p.ruta = txt; pedGuardar(p, { ruta: txt }, { silencioso: true }); });
+}
+function pedRutaDe(p) {
+  if (!p || !p.ruta) return null;
+  try { const r = typeof p.ruta === 'string' ? JSON.parse(p.ruta) : p.ruta; return (r && Array.isArray(r.lineas) && r.lineas.length) ? r : null; } catch (_) { return null; }
+}
+function pedRetomarRuta(id) {
+  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
+  const r = pedRutaDe(p);
+  if (!r) { notify('Esta OP no tiene una hoja de ruta guardada', true); return; }
+  const ops = pedidos.filter(x => r.ops.includes(String(x.id)));
+  if (ops.some(x => x.estado !== 'proceso' || (x.staging && x.staging.length))) { notify('Alguna OP de esa hoja de ruta ya cambió de estado: generá una ruta nueva', true); return; }
+  pedRutaActual = { ops: r.ops, lineas: r.lineas, real: false, editada: !!r.editada, idx: r.idx || 0 };
+  const hechas = r.lineas.slice(0, r.idx || 0).filter(l => l.picked).length;
+  if (!confirm(`Retomar la hoja de ruta de ${ops.map(x => x.n_op).join(', ')}.\n\nVa por la parada ${Math.min((r.idx || 0) + 1, r.lineas.length)} de ${r.lineas.length} (${hechas} ya retirada${hechas === 1 ? '' : 's'}${r.por ? ', empezó ' + r.por : ''}).`)) return;
+  pedGuiaState = { lineas: pedRutaActual.lineas, idx: Math.min(r.idx || 0, r.lineas.length), scanOk: false };
+  document.getElementById('ped-guia-modal').classList.add('open');
   pedGuiaRender();
 }
 function pedGuiaFinalizar() {
@@ -10870,11 +10916,11 @@ function pedGuiaFinalizar() {
 let _stgCache = null, _stgSig = '';
 function stagingPorCodigo() {
   const ped = (typeof pedidos !== 'undefined' ? pedidos : []);
-  const sig = ped.filter(p => p.estado === 'proceso').map(p => p.id + ':' + (p.staging || []).length).join('|');
+  const sig = ped.filter(p => pedEnStaging(p)).map(p => p.id + ':' + (p.staging || []).length).join('|');
   if (_stgCache && sig === _stgSig) return _stgCache;
   const m = {};
   ped.forEach(p => {
-    if (p.estado !== 'proceso') return;
+    if (!pedEnStaging(p)) return;
     (p.staging || []).forEach(it => { if (it.codigo) m[it.codigo] = (m[it.codigo] || 0) + (+it.cantidad || 0); });
   });
   _stgCache = m; _stgSig = sig; return m;
@@ -12025,16 +12071,34 @@ function pedOKProcesar(txt) {
   const body = document.getElementById('ped-ok-body');
   if (!p) { body.innerHTML = `<div style="color:var(--red);font-size:13px">No encontré esa OP. Probá de nuevo.</div>`; return; }
   if (p.estado === 'finalizado') { body.innerHTML = `<div style="color:var(--text2);font-size:13px"><b>${p.n_op}</b> ya fue cerrada${p.dp_pos ? ' (posición ' + p.dp_pos + ')' : ''}.</div>`; return; }
-  if (p.estado !== 'proceso') { body.innerHTML = `<div style="color:var(--red);font-size:13px"><b>${p.n_op}</b> todavía no está preparada por depósito.</div>`; return; }
+  if (p.estado === 'mp') { body.innerHTML = `<div style="color:var(--text2);font-size:13px"><b>${p.n_op}</b> ya fue controlada y está en producción.</div>`; return; }
+  if (p.estado !== 'preparado') { body.innerHTML = `<div style="color:var(--red);font-size:13px"><b>${p.n_op}</b> todavía no está preparada por depósito (falta "✓ Preparación lista").</div>`; return; }
   body.innerHTML = `
     <div style="font-size:13px;margin-bottom:10px"><b style="color:var(--cyan);font-family:var(--font-mono)">${p.n_op}</b>
       · ${p.items.length} ítem(s) · ${p.staging_pos ? 'staging ' + p.staging_pos : 'sin staging'}</div>
     <button class="btn btn-green" style="width:100%" onclick="pedOKConfirmar('${p.id}')">✓ Control OK: descontar DG y pasar a Mercadería en Producción</button>`;
   document.getElementById('ped-ok-modal').dataset.opId = p.id;
 }
+function pedEnStaging(p) { return !!p && (p.estado === 'proceso' || p.estado === 'preparado'); }
+// Depósito terminó de preparar la OP (staging listo): pasa a Finalizados, esperando el control de producción.
+async function pedPrepListo(id) {
+  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
+  if (!(p.staging && p.staging.length)) { notify('La OP todavía no está en staging', true); return; }
+  if (!confirm(`¿${p.n_op} quedó preparada en ${p.staging_pos || 'staging'}? Pasa a Finalizados para que producción la controle.`)) return;
+  p.estado = 'preparado';
+  const ok = await pedGuardar(p, { estado: 'preparado' });
+  pedPintarKanban();
+  if (ok) notify(`✓ ${p.n_op} preparada · espera el control de producción (QR)`);
+}
+// Control de producción (Marcos, Enzo o Franco): descuenta DG y pasa a Mercadería en Producción.
+function pedControlOK(id) {
+  const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
+  if (p.estado !== 'preparado') { notify(`${p.n_op} todavía no está preparada por depósito`, true); return; }
+  pedCerrarOP(id, { enMP: true });
+}
 function pedOKConfirmar(id) {
   document.getElementById('ped-ok-modal').classList.remove('open');
-  pedCerrarOP(id, { enMP: true });   // control OK: descuenta DG y deja la OP en Mercadería en Producción
+  pedControlOK(id);   // control OK: descuenta DG y deja la OP en Mercadería en Producción
 }
 
 
@@ -12057,7 +12121,20 @@ function pedTareasDPAbrir() {
 // a dónde vuelve cada ítem. Se ofrece un PDF que documenta la mano de obra desperdiciada.
 async function pedVolverARack(id) {
   const p = pedidos.find(x => String(x.id) === String(id)); if (!p) return;
-  if (!p.staging || !p.staging.length) { notify('Esta OP no tiene mercadería en staging', true); return; }
+  // Hoja de ruta interrumpida (2026-12-03): la OP pasó a "En Proceso" al generar la ruta pero no llegó a staging.
+  // El stock nunca se movió: lo que se haya retirado vuelve físicamente a su posición y la OP vuelve a Pendientes.
+  if (!p.staging || !p.staging.length) {
+    if (p.estado !== 'proceso') { notify('Esta OP no tiene mercadería en staging', true); return; }
+    if (!confirm(`La hoja de ruta de ${p.n_op} se interrumpió antes del staging (si querés seguir donde quedó, usá "▶ Retomar picking").\n\nLo que se haya retirado vuelve a su posición (el stock del sistema no se movió) y la OP vuelve a Pendientes para prepararla de nuevo.\n\n¿Confirmar?`)) return;
+    const r0 = pedRutaDe(p);
+    const tanda = r0 ? pedidos.filter(x => r0.ops.includes(String(x.id)) && x.estado === 'proceso' && !(x.staging && x.staging.length)) : [p];
+    if (!tanda.includes(p)) tanda.push(p);
+    let ok = true;
+    for (const x of tanda) { x.estado = 'pendiente'; x.staging = []; x.staging_pos = null; x.ruta = null; ok = (await pedGuardar(x, { estado:'pendiente', staging:'[]', ruta: null })) && ok; }
+    pedPintarKanban();
+    if (ok) notify(`↩ ${tanda.map(x => x.n_op).join(', ')} volvió a Pendientes`);
+    return;
+  }
   const dur = pedDuracionStaging(p.ts_staging || (p.staging[0] && p.staging[0].ts_staging));
   const lineas = p.staging.filter(s => !s.faltante).map(s => `  • ${s.producto} ×${trunc2(s.cantidad)}  →  vuelve a ${s.origen || s.pos || 'SIN UBICAR'}${s.lote ? ' (lote ' + s.lote + ')' : ''}`).join('\n');
   const msg =
@@ -17409,9 +17486,13 @@ async function tpReintentarPendientes() {
   if (pend.length > quedan.length) notify(`✓ ${pend.length - quedan.length} nota(s) DCL subidas a la nube`);
 }
 const _tpCerrarOrig = pedCerrarOP;
-pedCerrarOP = async function (id) {
+pedCerrarOP = async function (id, opts) {
   const p = pedidos.find(x => String(x.id) === String(id));
-  if (!tpEsOP(p)) return _tpCerrarOrig(id);
+  if (!tpEsOP(p)) {
+    const ro = !!(opts && opts.enMP);
+    if (ro) window._roCierreEnCurso = true;
+    try { return await _tpCerrarOrig(id, opts); } finally { if (ro) window._roCierreEnCurso = false; }
+  }
   const snap = tpSnapshot(p);
   await _tpCerrarOrig(id);
   if (p.estado !== 'finalizado') return;   // se canceló el cierre
