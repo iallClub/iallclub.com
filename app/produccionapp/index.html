@@ -364,6 +364,7 @@
   .dpi-dot.prox { background:var(--dpi-amber); } .dpi-dot.fuera { background:var(--dpi-red); }
   .dpi-link { cursor:pointer; font-size:10px; color:var(--dpi-acc2); display:block; margin-top:3px; }
   .dpi-ubi { font-size:10px; font-weight:700; padding:2px 8px; border-radius:5px; border:1px solid var(--dpi-acc2); color:var(--dpi-acc2); }
+  .dpi-pos { display:inline-block; font-size:11px; font-weight:700; font-family:var(--dpi-mono); padding:3px 9px; border-radius:6px; border:1px solid #f97316; color:#f97316; background:rgba(249,115,22,.08); margin:1px 2px 1px 0; }
   .dpi-cant { font-weight:700; color:var(--dpi-text); }
   .dpi-muted { color:var(--dpi-text3); }
   .dpi-red-t { color:var(--dpi-red); } .dpi-amber-t { color:var(--dpi-amber); } .dpi-green-t { color:var(--dpi-green); }
@@ -395,7 +396,7 @@
   .dpm-tabla td { padding:3px 4px; }
   .dpi-mov-in { color:var(--dpi-green); font-weight:700; } .dpi-mov-out { color:var(--dpi-red); font-weight:700; }
   /* ── OPT · Kanban de órdenes en producción (2026-11-17) ── */
-  #view-opt { --dpi-acc: var(--accent); --dpi-acc2: var(--accent2); --dpi-red: var(--danger); --dpi-amber: var(--accent3); --dpi-green: var(--success);
+  #view-opt, #view-mp { --dpi-acc: var(--accent); --dpi-acc2: var(--accent2); --dpi-red: var(--danger); --dpi-amber: var(--accent3); --dpi-green: var(--success);
     --dpi-bg2: var(--bg2); --dpi-bg3: var(--bg3); --dpi-border: var(--border); --dpi-text: var(--text); --dpi-text2: var(--text2); --dpi-text3: var(--text3); --dpi-mono: Consolas, monospace; }
   .opt-board { display:grid; grid-template-columns:repeat(3, minmax(240px, 1fr)); gap:12px; }
   @media (max-width: 900px) { .opt-board { grid-template-columns:1fr; } }
@@ -2344,7 +2345,7 @@ function dpiMontar(rootId, dep, cargar, opts) {
   const prev = DPI_ESTADO[rootId];
   const mismo = prev && prev.dep && prev.dep.codigo === dep.codigo;
   DPI_ESTADO[rootId] = { dep, cargar, opts, articulos: mismo ? prev.articulos : [], movs: mismo ? (prev.movs || []) : [], filtro: mismo ? prev.filtro : 'all', error: '', cargando: false, t: null };
-  const nCol = opts.movimientos ? 6 : 5;
+  const nCol = opts.movimientos ? 7 : 6;
   if (!mismo || !root.querySelector('.dpi-body')) {
     const r = rootId;
     root.innerHTML = `
@@ -2363,7 +2364,7 @@ function dpiMontar(rootId, dep, cargar, opts) {
         </div>
         <div class="dpi-scroll">
           <table class="dpi-table">
-            <thead id="${r}-head"><tr><th>Código</th><th>Producto</th><th>Ubicación</th><th>Cantidad</th><th>Último mov.</th>${opts.movimientos ? '<th title="Ajuste a conteo físico"></th>' : ''}</tr></thead>
+            <thead id="${r}-head"><tr><th>Código</th><th>Producto</th><th>Depósito</th><th>Ubicación</th><th>Cantidad</th><th>Último mov.</th>${opts.movimientos ? '<th title="Ajuste a conteo físico"></th>' : ''}</tr></thead>
             <tbody class="dpi-body" id="${r}-body"><tr><td colspan="${nCol}" class="dpi-empty">Cargando ${dpiEsc(dep.nombre)}…</td></tr></tbody>
           </table>
         </div>
@@ -2414,7 +2415,7 @@ function dpiRender(rootId) {
   const body = document.getElementById(rootId + '-body');
   if (!st || !body) return;
   const dep = st.dep, arts = st.articulos, conPlazo = dpiTienePlazo(dep);
-  const conMov = !!(st.opts && st.opts.movimientos), nCol = conMov ? 6 : 5;
+  const conMov = !!(st.opts && st.opts.movimientos), nCol = conMov ? 7 : 6;
   const nDev = arts.filter(a => a.estado !== 'ok').length;
   if (!conPlazo && st.filtro === 'devolver') st.filtro = 'all';
   if (!conMov && (st.filtro === 'movs' || st.filtro === 'devs')) st.filtro = 'all';
@@ -2453,7 +2454,7 @@ function dpiRender(rootId) {
   const lista = dpiFiltrados(rootId);
   if (cnt) cnt.textContent = `${lista.length} artículo${lista.length !== 1 ? 's' : ''}`;
   if (!lista.length) {
-    body.innerHTML = `<tr><td colspan="${nCol}" class="dpi-empty">${arts.length ? 'Sin resultados.' : `${dpiEsc(dep.nombre)} está vacío. Se llena al cerrar OP con destino ${dpiEsc(dep.codigo)} en Pedidos a Depósito (Stock MP).`}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${nCol}" class="dpi-empty">${arts.length ? 'Sin resultados.' : `${dpiEsc(dep.nombre)} está vacío. Se llena con el sobrante que se carga desde Mercadería en Producción.`}</td></tr>`;
     return;
   }
   const abiertos = new Set([...body.querySelectorAll('tr.dpi-lotes')].filter(tr => tr.style.display !== 'none').map(tr => tr.dataset.cod));
@@ -2480,7 +2481,8 @@ function dpiRender(rootId) {
       <td><span class="dpi-cod">${cod}</span></td>
       <td class="dpi-wrapcell"><span class="dpi-dot ${a.estado}"></span>${dpiEsc(a.producto)}
         <span class="dpi-link" onclick="dpiToggle('${rootId}',${i})">▸ ${a.lotes.length} lote${a.lotes.length > 1 ? 's' : ''}</span></td>
-      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-ubi">${dpiEsc(x)}</span>`).join(' ') : `<span class="dpi-ubi">${dpiEsc(dep.codigo)}</span>`; })()}</td>
+      <td><span class="dpi-ubi">${dpiEsc(dep.codigo)}</span></td>
+      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-pos">📍 ${dpiEsc(x)}</span>`).join(' ') : '<span class="dpi-muted">sin ubicar</span>'; })()}</td>
       <td><span class="dpi-cant">${dpiNum(a.cantidad)}</span> <span class="dpi-muted">${u}</span></td>
       <td class="dpi-muted">${dpiFechaHora(a.ultimoMov)}</td>
       ${conMov ? `<td><button class="dpi-ajf" title="Ajuste a conteo físico" onclick="dpmAjusteAbrir('${rootId}','${cod.replace(/'/g, "\\'")}')">⚖</button></td>` : ''}
@@ -2734,7 +2736,7 @@ async function dpmGuardar(filas, okMsg) {
   const btn = document.getElementById('dpm-ok'); if (btn) btn.disabled = true;
   try {
     const usuario = await dpmUsuarioNombre();
-    const rows = filas.map(f => dpiFilaMovimiento(getClientId(), st.dep, { ...f, usuario }));
+    const rows = filas.map(f => ({ ...dpiFilaMovimiento(getClientId(), st.dep, { ...f, usuario }), ...(f.ubicacion ? { ubicacion: f.ubicacion } : {}) }));
     await dpRest('dp_movimientos', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: rows });
     const rootId = DPM.ctx.rootId;
     dpmCerrar();
@@ -2750,6 +2752,12 @@ async function dpmGuardar(filas, okMsg) {
 function dpmArt(rootId, codigo) { const st = DPI_ESTADO[rootId]; return st ? st.articulos.find(a => a.codigo === codigo) : null; }
 function dpmMatch(q, ...campos) { q = String(q || '').trim().toLowerCase(); return !q || campos.some(c => String(c || '').toLowerCase().includes(q)); }
 
+// Posiciones del DP (T1.1–T20.1 / U1.1–U20.1) con lo que ya ocupa cada una.
+function dpmPosOpts(rootId, sel) {
+  const st = DPI_ESTADO[rootId], oc = {};
+  (st ? st.articulos : []).forEach(a => a.lotes.forEach(l => (l.ubis || []).forEach(u => { (oc[u] = oc[u] || new Set()).add(a.codigo); })));
+  return '<option value="">— posición —</option>' + MPZ_POS.map(p => `<option value="${p}"${p === sel ? ' selected' : ''}>${p}${oc[p] ? ' (ocupada: ' + [...oc[p]].join(', ') + ')' : ''}</option>`).join('');
+}
 // ── + INGRESO ──
 function dpmIngresoAbrir(rootId) {
   const st = DPI_ESTADO[rootId]; if (!st) return;
@@ -2762,7 +2770,8 @@ function dpmIngresoAbrir(rootId) {
       <div class="dpm-f">Lote<input id="dpm-lote" placeholder="Lote" oninput="dpmLoteVto()"></div>
       <div class="dpm-f">Vencimiento<input id="dpm-venc" type="date"></div>
       <div class="dpm-f">Cantidad <span id="dpm-uni"></span><input id="dpm-cant" type="number" step="0.001" min="0"></div>
-      <div class="dpm-f">Motivo / origen<input id="dpm-obs" placeholder="Ej: carga inicial por conteo, sobrante de línea…"></div>
+      <div class="dpm-f">Posición en ${dpiEsc(st.dep.codigo)}<select id="dpm-pos">${dpmPosOpts(rootId, '')}</select></div>
+      <div class="dpm-f full">Motivo / origen<input id="dpm-obs" placeholder="Ej: carga inicial por conteo, sobrante de línea…"></div>
     </div>
     <div class="dpm-err" id="dpm-err"></div>
     <div class="dpm-acts"><button class="dpm-cancel" onclick="dpmCerrar()">Cancelar</button><button class="dpm-ok" id="dpm-ok" onclick="dpmIngresoGuardar()">Guardar ingreso</button></div>`);
@@ -2817,7 +2826,9 @@ function dpmIngresoGuardar() {
   const obs = document.getElementById('dpm-obs').value.trim();
   if (!(cant > 0)) return dpmError('Ingresá la cantidad');
   if (!obs) return dpmError('Indicá el motivo u origen del ingreso');
-  dpmGuardar([{ tipo: 'ingreso_manual', codigo: c.codigo, producto: c.producto, lote, fecha_vencimiento: venc, cantidad: cant, unidad: c.unidad || '', ref: 'Ingreso manual', obs }],
+  const pos = document.getElementById('dpm-pos').value;
+  if (!pos) return dpmError('Elegí la posición del depósito');
+  dpmGuardar([{ tipo: 'ingreso_manual', codigo: c.codigo, producto: c.producto, lote, fecha_vencimiento: venc, cantidad: cant, unidad: c.unidad || '', ref: 'Ingreso manual', obs, ubicacion: pos }],
     `✓ Ingreso registrado: ${dpiNum(cant)} ${c.unidad || ''} de ${c.codigo}`);
 }
 
@@ -2881,7 +2892,7 @@ function dpmEgresoGuardar() {
 function dpmAjusteAbrir(rootId, codigo) {
   const st = DPI_ESTADO[rootId]; const a = dpmArt(rootId, codigo); if (!st || !a) return;
   DPM.ctx = { rootId, tipo: 'ajuste', codigo, art: a,
-    filas: a.lotes.map(l => ({ lote: l.lote || '', venc: l.venc || '', cant: dpmR3(l.cantidad) })) };
+    filas: a.lotes.map(l => ({ lote: l.lote || '', venc: l.venc || '', cant: dpmR3(l.cantidad), pos: (l.ubis || [])[0] || '' })) };
   dpmAjusteRender();
   document.getElementById('dpmModal').classList.add('open');
 }
@@ -2892,6 +2903,7 @@ function dpmAjusteRender() {
       <td><input class="dpm-in" value="${dpiEsc(f.lote)}" placeholder="lote" oninput="dpmAjSet(${i},'lote',this.value)"></td>
       <td><input class="dpm-in" type="number" step="0.001" min="0" value="${f.cant}" style="text-align:right" oninput="dpmAjSet(${i},'cant',this.value)"></td>
       <td><input class="dpm-in" type="date" value="${dpiEsc(f.venc)}" oninput="dpmAjSet(${i},'venc',this.value)"></td>
+      <td><select class="dpm-in" onchange="dpmAjSet(${i},'pos',this.value)">${dpmPosOpts(c.rootId, f.pos)}</select></td>
       <td><button class="dpm-cancel" style="padding:4px 9px;color:var(--danger)" onclick="dpmAjDel(${i})">✕</button></td></tr>`).join('');
   document.getElementById('dpmTitulo').textContent = `⚖ Ajuste a conteo físico · ${st.dep.codigo}`;
   document.getElementById('dpmBody').innerHTML = `
@@ -2901,8 +2913,8 @@ function dpmAjusteRender() {
       <span class="dpm-chip">Lotes: <b>${a.lotes.length}</b></span>
     </div>
     <div class="dpi-muted" style="font-size:11px;margin-bottom:6px">Cargá lo que hay físicamente en ${dpiEsc(st.dep.nombre)}: una fila por lote. Si un lote no está, eliminá la fila; si aparece uno nuevo, agregalo.</div>
-    <table class="dpm-tabla"><colgroup><col style="width:42%"><col style="width:22%"><col style="width:28%"><col style="width:8%"></colgroup>
-      <thead><tr><th>Lote</th><th style="text-align:right">Cantidad</th><th>Vencimiento</th><th></th></tr></thead><tbody>${filas}</tbody></table>
+    <table class="dpm-tabla"><colgroup><col style="width:30%"><col style="width:18%"><col style="width:24%"><col style="width:20%"><col style="width:8%"></colgroup>
+      <thead><tr><th>Lote</th><th style="text-align:right">Cantidad</th><th>Vencimiento</th><th>Posición</th><th></th></tr></thead><tbody>${filas}</tbody></table>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
       <button class="dpm-cancel" style="padding:5px 10px;font-size:12px" onclick="dpmAjAdd()">+ Agregar lote</button>
       <span class="dpm-chip" style="border:1px solid rgba(168,85,247,.4)">Nuevo total: <b id="dpm-aj-tot" style="color:#a855f7;font-size:15px">${dpiNum(nuevo)}</b></span>
@@ -2917,7 +2929,7 @@ function dpmAjSet(i, k, v) {
   if (k === 'lote') { const vv = dpiVencDeLote(v); if (vv && !c.filas[i].venc) c.filas[i].venc = vv; }
   const t = document.getElementById('dpm-aj-tot'); if (t) t.textContent = dpiNum(c.filas.reduce((s, f) => s + (+f.cant || 0), 0));
 }
-function dpmAjAdd() { DPM.ctx.filas.push({ lote: '', venc: '', cant: 0 }); dpmAjusteRender(); }
+function dpmAjAdd() { DPM.ctx.filas.push({ lote: '', venc: '', cant: 0, pos: '' }); dpmAjusteRender(); }
 function dpmAjDel(i) { DPM.ctx.filas.splice(i, 1); dpmAjusteRender(); }
 function dpmAjusteAplicar() {
   const c = DPM.ctx, a = c.art; dpmError('');
@@ -2928,8 +2940,8 @@ function dpmAjusteAplicar() {
   const contado = {};
   c.filas.forEach(f => {
     const k = dpiNormLote(f.lote);
-    const e = contado[k] = contado[k] || { lote: String(f.lote || '').trim(), venc: '', cant: 0 };
-    e.cant = dpmR3(e.cant + (+f.cant || 0)); if (f.venc && !e.venc) e.venc = f.venc;
+    const e = contado[k] = contado[k] || { lote: String(f.lote || '').trim(), venc: '', cant: 0, pos: '' };
+    e.cant = dpmR3(e.cant + (+f.cant || 0)); if (f.venc && !e.venc) e.venc = f.venc; if (f.pos && !e.pos) e.pos = f.pos;
   });
   const actual = {};
   a.lotes.forEach(l => { const k = dpiNormLote(l.lote); actual[k] = { lote: l.lote, venc: l.venc, cant: dpmR3(l.cantidad) }; });
@@ -2941,8 +2953,10 @@ function dpmAjusteAplicar() {
     const ref = actual[k] || contado[k];
     filas.push({ tipo: 'ajuste', codigo: a.codigo, producto: a.producto, lote: ref.lote,
       fecha_vencimiento: (contado[k] && contado[k].venc) || (actual[k] && actual[k].venc) || null,
-      cantidad: d, unidad: a.unidad || '', ref: `Ajuste físico (antes ${dpiTrunc2(ant)} → ${dpiTrunc2(nue)})`, obs });
+      cantidad: d, unidad: a.unidad || '', ref: `Ajuste físico (antes ${dpiTrunc2(ant)} → ${dpiTrunc2(nue)})`, obs,
+      ubicacion: d > 0 ? ((contado[k] && contado[k].pos) || '') : '' });
   });
+  if (filas.some(f => f.cantidad > 0 && !f.ubicacion)) return dpmError('Indicá la posición de los lotes que suben');
   if (!filas.length) return dpmError('No hay diferencias con el stock actual');
   const neto = dpmR3(filas.reduce((s, f) => s + f.cantidad, 0));
   dpmGuardar(filas, `✓ Ajuste aplicado a ${a.codigo}: ${neto >= 0 ? '+' : ''}${dpiNum(neto)} ${a.unidad || ''}`);
@@ -3515,7 +3529,7 @@ async function mpConfirmar() {
 // ══════════════════════════════════════════════════════════════════════
 // PRODUCCIÓN · Depósitos internos con módulo = 'produccion' (en Lomoro: DP) · 2026-11-09
 // ══════════════════════════════════════════════════════════════════════
-const BUILD = '2026-11-30b';
+const BUILD = '2026-12-04a';
 // ══════════════════════════════════════════════════════════════════════
 // NUEVO REGISTRO (2026-11-09): el reporte diario se carga en el módulo Planillas.
 // Cada cliente puede tener su planilla de producción; si no tiene una asignada,
