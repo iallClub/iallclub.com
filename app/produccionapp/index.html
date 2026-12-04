@@ -365,6 +365,23 @@
   .dpi-link { cursor:pointer; font-size:10px; color:var(--dpi-acc2); display:block; margin-top:3px; }
   .dpi-ubi { font-size:10px; font-weight:700; padding:2px 8px; border-radius:5px; border:1px solid var(--dpi-acc2); color:var(--dpi-acc2); }
   .dpi-pos { display:inline-block; font-size:11px; font-weight:700; font-family:var(--dpi-mono); padding:3px 9px; border-radius:6px; border:1px solid #f97316; color:#f97316; background:rgba(249,115,22,.08); margin:1px 2px 1px 0; }
+  .dpmap { background:var(--bg2); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
+  .dpmap-h { display:flex; align-items:center; gap:12px; flex-wrap:wrap; font-size:11px; color:var(--text3); text-transform:uppercase; letter-spacing:.06em; margin-bottom:8px; }
+  .dpmap-ley { display:flex; gap:12px; text-transform:none; letter-spacing:0; margin-left:auto; }
+  .dpmap-ley i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
+  .dpmap-scroll { overflow-x:auto; }
+  .dpmap-fila { display:grid; grid-template-columns:22px repeat(20, minmax(46px,1fr)); gap:4px; margin-bottom:4px; min-width:1000px; }
+  .dpmap-rack { font-weight:800; color:var(--accent); display:flex; align-items:center; justify-content:center; font-size:14px; }
+  .dpmap-c { border:1px solid var(--border); border-radius:6px; background:var(--bg3); color:var(--text3); font-size:10px; font-family:Consolas,monospace; text-align:center; padding:7px 0; cursor:pointer; position:relative; }
+  .dpmap-c:hover { border-color:var(--accent); color:var(--text); }
+  .dpmap-c.oc { background:rgba(249,115,22,.28); border-color:#f97316; color:#fed7aa; font-weight:700; }
+  .dpmap-c.fuera { box-shadow:inset 0 0 0 2px var(--danger); }
+  .dpmap-c.prox { box-shadow:inset 0 0 0 2px var(--accent3); }
+  .dpmap-c.sel { outline:2px solid var(--accent); outline-offset:1px; color:#fff; }
+  .dpmap-det { margin-top:8px; font-size:12px; color:var(--text2); min-height:18px; }
+  .dpmap-det b { color:var(--text); }
+  #dpPick { position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:1000; display:flex; align-items:center; justify-content:center; padding:16px; }
+  #dpPick .dpmap { max-width:1100px; width:100%; margin:0; }
   .dpi-cant { font-weight:700; color:var(--dpi-text); }
   .dpi-muted { color:var(--dpi-text3); }
   .dpi-red-t { color:var(--dpi-red); } .dpi-amber-t { color:var(--dpi-amber); } .dpi-green-t { color:var(--dpi-green); }
@@ -950,6 +967,7 @@
 <!-- ══════════════════════════════════════════════ -->
 <div class="view" id="view-dp">
   <div class="dpi-tabs" id="prodDepChips"></div>
+  <div id="dpMapa"></div>
   <div id="prodDep"><div class="dpi-info">Cargando…</div></div>
 </div>
 <div class="view" id="view-mp">
@@ -2482,7 +2500,7 @@ function dpiRender(rootId) {
       <td class="dpi-wrapcell"><span class="dpi-dot ${a.estado}"></span>${dpiEsc(a.producto)}
         <span class="dpi-link" onclick="dpiToggle('${rootId}',${i})">▸ ${a.lotes.length} lote${a.lotes.length > 1 ? 's' : ''}</span></td>
       <td><span class="dpi-ubi">${dpiEsc(dep.codigo)}</span></td>
-      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-pos">📍 ${dpiEsc(x)}</span>`).join(' ') : '<span class="dpi-muted">sin ubicar</span>'; })()}</td>
+      <td>${(() => { const u = [...new Set(a.lotes.flatMap(l => l.ubis || []))]; return u.length ? u.map(x => `<span class="dpi-pos" style="cursor:pointer" title="Ver en el mapa del depósito" onclick="if(typeof dpMapaSel==='function')dpMapaSel('${dpiEsc(x)}')">📍 ${dpiEsc(x)}</span>`).join(' ') : '<span class="dpi-muted">sin ubicar</span>'; })()}</td>
       <td><span class="dpi-cant">${dpiNum(a.cantidad)}</span> <span class="dpi-muted">${u}</span></td>
       <td class="dpi-muted">${dpiFechaHora(a.ultimoMov)}</td>
       ${conMov ? `<td><button class="dpi-ajf" title="Ajuste a conteo físico" onclick="dpmAjusteAbrir('${rootId}','${cod.replace(/'/g, "\\'")}')">⚖</button></td>` : ''}
@@ -2770,7 +2788,7 @@ function dpmIngresoAbrir(rootId) {
       <div class="dpm-f">Lote<input id="dpm-lote" placeholder="Lote" oninput="dpmLoteVto()"></div>
       <div class="dpm-f">Vencimiento<input id="dpm-venc" type="date"></div>
       <div class="dpm-f">Cantidad <span id="dpm-uni"></span><input id="dpm-cant" type="number" step="0.001" min="0"></div>
-      <div class="dpm-f">Posición en ${dpiEsc(st.dep.codigo)}<select id="dpm-pos">${dpmPosOpts(rootId, '')}</select></div>
+      <div class="dpm-f">Posición en ${dpiEsc(st.dep.codigo)}<div style="display:flex;gap:6px"><select id="dpm-pos" style="flex:1">${dpmPosOpts(rootId, '')}</select><button type="button" class="dpm-cancel" style="padding:4px 10px" title="Elegir en el mapa" onclick="dpMapaElegirPara(this.previousElementSibling)">🗺</button></div></div>
       <div class="dpm-f full">Motivo / origen<input id="dpm-obs" placeholder="Ej: carga inicial por conteo, sobrante de línea…"></div>
     </div>
     <div class="dpm-err" id="dpm-err"></div>
@@ -2903,7 +2921,7 @@ function dpmAjusteRender() {
       <td><input class="dpm-in" value="${dpiEsc(f.lote)}" placeholder="lote" oninput="dpmAjSet(${i},'lote',this.value)"></td>
       <td><input class="dpm-in" type="number" step="0.001" min="0" value="${f.cant}" style="text-align:right" oninput="dpmAjSet(${i},'cant',this.value)"></td>
       <td><input class="dpm-in" type="date" value="${dpiEsc(f.venc)}" oninput="dpmAjSet(${i},'venc',this.value)"></td>
-      <td><select class="dpm-in" onchange="dpmAjSet(${i},'pos',this.value)">${dpmPosOpts(c.rootId, f.pos)}</select></td>
+      <td><div style="display:flex;gap:4px"><select class="dpm-in" onchange="dpmAjSet(${i},'pos',this.value)">${dpmPosOpts(c.rootId, f.pos)}</select><button type="button" class="dpm-cancel" style="padding:2px 8px" title="Elegir en el mapa" onclick="dpMapaElegirPara(this.previousElementSibling)">🗺</button></div></td>
       <td><button class="dpm-cancel" style="padding:4px 9px;color:var(--danger)" onclick="dpmAjDel(${i})">✕</button></td></tr>`).join('');
   document.getElementById('dpmTitulo').textContent = `⚖ Ajuste a conteo físico · ${st.dep.codigo}`;
   document.getElementById('dpmBody').innerHTML = `
@@ -3406,7 +3424,8 @@ async function mpCargar() {
       .map(o => ({ ...o, items: optParse(o.items), consumo: optParse(o.consumo), dp_asignado: optParse(o.dp_asignado) }));
     MPZ.unidades = datos.unidades || {};
     MPZ.ocup = {};
-    dpiCalcular(datos.ops, datos.movs, datos.unidades, dep).forEach(a => a.lotes.forEach(l => (l.ubis || []).forEach(u => {
+    MPZ.arts = dpiCalcular(datos.ops, datos.movs, datos.unidades, dep);
+    MPZ.arts.forEach(a => a.lotes.forEach(l => (l.ubis || []).forEach(u => {
       (MPZ.ocup[u] = MPZ.ocup[u] || new Set()).add(a.codigo);
     })));
   } catch (e) {
@@ -3474,7 +3493,7 @@ function mpModalRender() {
       <td class="dpi-muted">${dpiEsc(f.lote || 's/lote')}</td><td class="dpi-muted">${f.venc ? dpiFecha(f.venc) : '—'}</td><td class="dpi-muted">${f.origen}</td>
       <td class="n">${dpiNum(f.recibido)} ${dpiEsc(MPZ.unidades[f.codigo] || '')}</td>
       <td class="n"><input class="dpm-in" type="number" min="0" step="any" value="${f.sob}" placeholder="0" style="width:90px;text-align:right" oninput="mpSet(${i},'sob',this.value)"></td>
-      <td><select class="dpm-in" style="width:190px" onchange="mpSet(${i},'pos',this.value)">${mpPosOpts(f.codigo, f.pos)}</select></td>
+      <td><div style="display:flex;gap:4px"><select class="dpm-in" style="width:170px" onchange="mpSet(${i},'pos',this.value)">${mpPosOpts(f.codigo, f.pos)}</select><button type="button" class="dpm-cancel" style="padding:2px 8px" title="Elegir en el mapa" onclick="dpMapaElegirPara(this.previousElementSibling)">🗺</button></div></td>
       <td class="n" id="mp-con-${i}">${dpiNum(optR3(f.recibido - (+f.sob || 0)))}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="dpm-err" id="opt-err"></div>
@@ -3529,7 +3548,7 @@ async function mpConfirmar() {
 // ══════════════════════════════════════════════════════════════════════
 // PRODUCCIÓN · Depósitos internos con módulo = 'produccion' (en Lomoro: DP) · 2026-11-09
 // ══════════════════════════════════════════════════════════════════════
-const BUILD = '2026-12-04a';
+const BUILD = '2026-12-04b';
 // ══════════════════════════════════════════════════════════════════════
 // NUEVO REGISTRO (2026-11-09): el reporte diario se carga en el módulo Planillas.
 // Cada cliente puede tener su planilla de producción; si no tiene una asignada,
@@ -3627,6 +3646,77 @@ async function prodDepDatos(dep) {
   catch (e) { console.warn('[DP] devoluciones', e.message); }
   return { ops, movs, unidades, devs };
 }
+
+// ══════════════════════════════════════════════════════════════════════
+// MINI MAPA DEL DP (2026-12-04): T1.1–T20.1 y U1.1–U20.1. Mismos datos que el DP (y que el mapa de
+// racks de Stock MP, que lo muestra en naranja): es un espejo, no una copia.
+// ══════════════════════════════════════════════════════════════════════
+let DPMAPA_SEL = '';
+function dpMapaOcup() {
+  const st = DPI_ESTADO.prodDep;
+  const arts = (st && st.articulos && st.articulos.length) ? st.articulos : (MPZ.arts || []);
+  const unidad = c => (st && st.unidades && st.unidades[c]) || (MPZ.unidades || {})[c] || '';
+  const oc = {};
+  arts.forEach(a => a.lotes.forEach(l => (l.ubis || []).forEach(u => {
+    (oc[u] = oc[u] || []).push({ codigo: a.codigo, producto: a.producto, unidad: a.unidad || unidad(a.codigo), lote: l.lote, venc: l.venc, cantidad: l.cantidad, plazo: l.plazo });
+  })));
+  return oc;
+}
+function dpMapaGrilla(oc, sel, onclickFn) {
+  return ['T', 'U'].map(r => `<div class="dpmap-fila"><div class="dpmap-rack">${r}</div>${Array.from({ length: 20 }, (_, i) => {
+    const p = `${r}${i + 1}.1`, it = oc[p];
+    const est = it && it.some(x => x.plazo && x.plazo.estado === 'fuera') ? ' fuera' : it && it.some(x => x.plazo && x.plazo.estado === 'prox') ? ' prox' : '';
+    const tt = it ? it.map(x => `${x.producto} ×${dpiNum(x.cantidad)} ${x.unidad}${x.lote ? ' · lote ' + x.lote : ''}`).join('\n') : 'Libre';
+    return `<div class="dpmap-c${it ? ' oc' : ''}${est}${p === sel ? ' sel' : ''}" title="${dpiEsc(p + '\n' + tt)}" onclick="${onclickFn}('${p}')">${p}</div>`;
+  }).join('')}</div>`).join('');
+}
+const DPMAPA_LEY = `<span class="dpmap-ley"><span><i style="background:var(--bg3);border:1px solid var(--border)"></i>libre</span><span><i style="background:rgba(249,115,22,.5)"></i>ocupada</span><span><i style="box-shadow:inset 0 0 0 2px var(--accent3)"></i>devolver ≤ 24 h</span><span><i style="box-shadow:inset 0 0 0 2px var(--danger)"></i>plazo vencido</span></span>`;
+function dpMapaDetalle(p, oc) {
+  if (!p) return '<span class="dpi-muted">Tocá una posición para ver qué hay.</span>';
+  const it = oc[p];
+  if (!it) return `<b>${p}</b> · libre`;
+  return `<b>${p}</b> · ` + it.map(x => `${dpiEsc(x.producto)} <span class="dpi-muted">(${dpiEsc(x.codigo)})</span> <b>${dpiNum(x.cantidad)} ${dpiEsc(x.unidad)}</b>${x.lote ? ' · lote ' + dpiEsc(x.lote) : ''}${x.venc ? ' · vto ' + dpiFecha(x.venc) : ''}${x.plazo ? ' · ' + dpiPlazoHTML(x.plazo) : ''}`).join('<br>');
+}
+function dpMapaRender() {
+  const box = document.getElementById('dpMapa'); if (!box) return;
+  const st = DPI_ESTADO.prodDep;
+  if (!st || String(st.dep.codigo).toUpperCase() !== 'DP') { box.innerHTML = ''; return; }
+  const oc = dpMapaOcup();
+  const nOc = Object.keys(oc).length;
+  box.innerHTML = `<div class="dpmap">
+    <div class="dpmap-h">🗺 Mapa del ${dpiEsc(st.dep.codigo)} · ${nOc} de 40 ocupadas ${DPMAPA_LEY}</div>
+    <div class="dpmap-scroll">${dpMapaGrilla(oc, DPMAPA_SEL, 'dpMapaSel')}</div>
+    <div class="dpmap-det" id="dpMapaDet">${dpMapaDetalle(DPMAPA_SEL, oc)}</div></div>`;
+}
+function dpMapaSel(p) {
+  DPMAPA_SEL = DPMAPA_SEL === p ? '' : p;
+  dpMapaRender();
+  const box = document.getElementById('dpMapa'); if (box && DPMAPA_SEL) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+// Elegir posición tocando el mapa (para ingreso, ajuste y sobrante): completa el <select> de al lado.
+let _dpPickSel = null;
+function dpMapaElegirPara(sel) {
+  if (!sel) return;
+  _dpPickSel = sel;
+  const oc = dpMapaOcup();
+  let ov = document.getElementById('dpPick');
+  if (!ov) { ov = document.createElement('div'); ov.id = 'dpPick'; ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); }); document.body.appendChild(ov); }
+  ov.innerHTML = `<div class="dpmap">
+    <div class="dpmap-h">🗺 Elegí la posición ${DPMAPA_LEY}<span style="cursor:pointer;font-size:16px;margin-left:8px" onclick="document.getElementById('dpPick').remove()">✕</span></div>
+    <div class="dpmap-scroll">${dpMapaGrilla(oc, sel.value, 'dpMapaPick')}</div>
+    <div class="dpmap-det">Tocá una posición libre. Si está ocupada, te pregunta antes de usarla.</div></div>`;
+}
+function dpMapaPick(p) {
+  const oc = dpMapaOcup();
+  if (oc[p] && !confirm(`${p} está ocupada:\n${oc[p].map(x => `${x.producto} ×${dpiNum(x.cantidad)} ${x.unidad}`).join('\n')}\n\n¿Usarla igual?`)) return;
+  const sel = _dpPickSel;
+  if (sel) { sel.value = p; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+  const ov = document.getElementById('dpPick'); if (ov) ov.remove();
+}
+// El mapa se redibuja cada vez que se redibuja el depósito.
+const _dpiRenderSinMapa = dpiRender;
+dpiRender = function (rootId) { _dpiRenderSinMapa(rootId); if (rootId === 'prodDep') { try { dpMapaRender(); } catch (e) { console.warn('[Mapa DP]', e); } } };
+
 // Refresco automático mientras la pestaña está abierta.
 setInterval(() => { if (document.getElementById('view-dp')?.classList.contains('active') && !document.hidden) dpiRecargar('prodDep'); }, 60000);
 document.addEventListener('DOMContentLoaded', () => { const b = document.getElementById('buildStamp'); if (b) b.textContent = 'v' + BUILD; });
