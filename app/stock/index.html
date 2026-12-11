@@ -2013,7 +2013,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-04d';
+const BUILD = '2026-12-11b';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -7793,6 +7793,12 @@ function lomPaint() {
       rect.setAttribute('stroke-width', '1.5');
     }
     // Bloqueo para conteo físico: celda "congelada" con borde punteado rojo.
+    // Retenido vencido (24 h sin recuento): celda roja. Sigue bloqueada hasta que se recuente (2026-12-11).
+    if (difVencidaEnPos(pos) && pos !== lomSelectedPos) {
+      rect.setAttribute('fill', 'rgba(239,68,68,.45)');
+      rect.setAttribute('stroke', '#ef4444');
+      rect.setAttribute('stroke-width', '1.6');
+    }
     const _blq = (typeof posicionBloqueada === 'function') ? posicionBloqueada(pos) : null;
     if (_blq && pos !== lomSelectedPos) {
       rect.setAttribute('fill', 'rgba(239,68,68,.28)');
@@ -11391,7 +11397,7 @@ const reaproFechaHora = iso => iso ? new Date(iso).toLocaleString('es-AR', { day
 // Cuando el picking de un producto queda en 0 (alerta AGOTADO) se pregunta "¿El pallet quedó en 0?".
 //   · Sí → coincide con el sistema: queda registrado en la lectura (verif_cero = 'coincide').
 //   · No, hay mercadería → se registra la diferencia (stock_diferencias, sobrante sin verificar, no asignable)
-//     y se genera un recuento ciego: 12 h prioridad alta · 18 h vencido · 24 h escalar a jefatura.
+//     y se genera un recuento ciego con plazo de 24 h (contador en el SKU); al vencer, escalar a jefatura.
 // En el recuento se cuenta sin ver el sistema: si hay mercadería se ingresa sola en esa posición
 // (motivo "sobrante verificado en recuento"); si no hay, se cierra sin ajuste.
 // ══════════════════════════════════════════════════════════════════════
@@ -11455,12 +11461,17 @@ async function reaproHayMercaderiaGuardar(cod) {
   notify(`⚠ ${r.producto}: sobrante en ${pos} registrado · recuento pendiente (24 h)`);
 }
 
+// Plazo único para recontar: 24 h desde que se informó la diferencia (2026-12-11).
+const DIF_PLAZO_H = 24;
+function difFormatoRestante(horas) {          // HH:MM, por minuto
+  const m = Math.max(0, Math.floor(horas * 60));
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+}
 function difEstado(d) {
-  const h = (Date.now() - new Date(d.created_at).getTime()) / DIF_H;
-  if (h >= 24) return { txt: 'escalar a jefatura', col: 'var(--red)', h };
-  if (h >= 18) return { txt: 'vencido', col: 'var(--red)', h };
-  if (h >= 12) return { txt: 'prioridad alta', col: 'var(--yellow)', h };
-  return { txt: 'en plazo', col: 'var(--text2)', h };
+  const rem = DIF_PLAZO_H - (Date.now() - new Date(d.created_at).getTime()) / DIF_H;
+  if (rem <= 0) return { txt: 'escalado a jefatura', col: 'var(--red)', rem: 0, cuenta: '00:00' };
+  return { txt: 'para recontar', col: rem < 2 ? 'var(--red)' : rem < 6 ? 'var(--yellow)' : 'var(--text2)',
+           rem, cuenta: difFormatoRestante(rem) };
 }
 function difHTML() {
   if (!DIFS.length) return '';
@@ -11470,10 +11481,29 @@ function difHTML() {
       <div style="flex:1;min-width:180px"><b>${d.producto || d.codigo}</b> <span style="font-family:var(--font-mono);font-size:10px;color:var(--text2)">${d.codigo}</span>
         <div style="font-size:11px;color:var(--text2)">${d.tipo === 'faltante' ? '<span style="color:var(--red)">Retenido · faltante en picking</span>' : 'Sobrante sin verificar'}${d.lote ? ' · lote ' + d.lote : ''} · informó ${d.informado_por || '—'} · ${reaproFechaHora(d.created_at)}</div></div>
       <button class="rack-tag rack-tag-btn" style="font-size:10px" onclick="lomIrAPosicion('${d.pos}')">📍 ${d.pos}</button>
-      <span style="font-size:11px;font-weight:700;color:${e.col}">${Math.floor(e.h)} h · ${e.txt}</span>
+      <span data-dif-created="${d.created_at}" style="font-size:12px;font-weight:700;font-family:var(--font-mono);color:${e.col}" title="Tiempo restante para recontar">⏱ ${e.cuenta} hs · ${e.txt}</span>
       <button class="btn btn-green" style="font-size:12px;padding:6px 12px" onclick="difRecontar(${d.id})">🔢 Recontar</button></div>`; }).join('')}
   </div>`;
 }
+// Retenido por faltante vencido en esa posición (sin recuento en 24 h).
+function difVencidaEnPos(pos) {
+  const p = String(pos || '').toUpperCase();
+  return (DIFS || []).some(d => d.tipo === 'faltante' && d.estado !== 'resuelta' &&
+    String(d.pos).toUpperCase() === p && difEstado(d).rem <= 0);
+}
+// Contador en vivo de cada SKU pendiente de recuento (2026-12-11).
+function difTickContadores() {
+  let cambioMapa = false;
+  document.querySelectorAll('[data-dif-created]').forEach(el => {
+    const e = difEstado({ created_at: el.getAttribute('data-dif-created') });
+    el.style.color = e.col;
+    el.textContent = `⏱ ${e.cuenta} hs · ${e.txt}`;
+  });
+  // Al vencer un plazo hay que repintar el mapa para que la celda pase a rojo (aunque no esté abierta la pantalla de recuentos).
+  cambioMapa = (DIFS || []).some(d => d.tipo === 'faltante' && d.estado !== 'resuelta' && difEstado(d).rem <= 0);
+  if (cambioMapa && IS_LOMORO && typeof lomPaint === 'function') { try { lomPaint(); } catch (_) {} }
+}
+setInterval(() => { if (!document.hidden) difTickContadores(); }, 30000);
 function difRecontar(id) {
   const d = DIFS.find(x => String(x.id) === String(id)); if (!d) return;
   if (d.tipo === 'faltante') return difRecontarFaltante(d);
@@ -13841,7 +13871,7 @@ async function liveAplicar() {
   _liveCorriendo = true;
   const tipos = new Set(_livePend); _livePend.clear();
   const vista = liveVistaActual();
-  let recargarStock = tipos.has('ubi');
+  let recargarStock = tipos.has('ubi') || tipos.has('stk') || tipos.has('lot');
   try {
     if (tipos.has('ped') && typeof pedCargar === 'function') {
       const antes = JSON.stringify(pedidos), finAntes = pedidos.filter(p => p.estado === 'finalizado').length;
@@ -13868,6 +13898,16 @@ async function liveAplicar() {
       await reaproCargarRegs();
       if (vista === 'rahist') renderRAHist();
       if (vista === 'reaprovisionamiento') renderReaprovisionamiento();
+    }
+    if (tipos.has('dif') && typeof difCargar === 'function') {
+      // Recuentos y retenidos: afectan el picking y el re-aprovisionamiento, se repintan en vivo.
+      const antesDif = JSON.stringify(DIFS);
+      await difCargar();
+      if (JSON.stringify(DIFS) !== antesDif) {
+        if (typeof reaproInvalidar === 'function') reaproInvalidar();
+        if (vista === 'reaprovisionamiento') renderReaprovisionamiento();
+        if (vista === 'stock' && typeof renderStock === 'function') renderStock();
+      }
     }
     if (recargarStock && !liveModalAbierto()) {
       if (typeof reaproInvalidar === 'function') reaproInvalidar();
@@ -13916,6 +13956,9 @@ function liveConectarRealtime() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ordenes_compra', filter: f }, () => liveProgramar('oc'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_reaprovisionamientos', filter: f }, () => liveProgramar('ra'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_ubicaciones', filter: f }, pl => liveUbiCambio(pl))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_items', filter: f }, () => liveProgramar('stk'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_lotes', filter: f }, () => liveProgramar('lot'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_diferencias', filter: f }, () => liveProgramar('dif'))
       .subscribe(st => { _rtOk = (st === 'SUBSCRIBED'); });
   } catch(e) { console.warn('Realtime no disponible:', e.message); }
 }
