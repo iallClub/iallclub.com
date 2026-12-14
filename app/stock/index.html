@@ -2013,7 +2013,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-11b';
+const BUILD = '2026-12-14a';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -12664,11 +12664,15 @@ function ocRecepLeerLotes() {
 function ocRecepChequear() {
   const o = ordenesCompra.find(x=>String(x.id)===String(ocRecepCtx.ocId)); if(!o) return;
   const it = o.items[ocRecepCtx.itemIdx];
-  const rec = parseFloat(document.getElementById('oc-recep-cant').value)||0;
+  const _raw = String(document.getElementById('oc-recep-cant').value || '').trim();
+  const rec = parseFloat(_raw)||0;
   const dif = rec - it.cantidad;
   const el = document.getElementById('oc-recep-diff');
   const btn = document.getElementById('oc-recep-btn');
-  if (dif > 0.001) {
+  if (_raw !== '' && rec === 0) {   // 2026-12-14: 0 = no ingresó
+    el.innerHTML = `<span style="color:var(--red)">⛔ 0 = no ingresó. No se cargan lotes ni pallets; queda un faltante de ${trunc2(it.cantidad)} pendiente de reclamo para Compras.</span>`;
+    btn.textContent = 'Registrar: no ingresó (faltante total)';
+  } else if (dif > 0.001) {
     el.innerHTML = `<span style="color:#f59e0b">⚠ Excedente de +${trunc2(dif)}. Requiere autorización de Compras.</span>`;
     btn.textContent = 'Enviar a autorización';
   } else if (dif < -0.001) {
@@ -12706,9 +12710,26 @@ function ocRecepElegirMapa() {
 async function ocRecepConfirmar() {
   const o = ordenesCompra.find(x=>String(x.id)===String(ocRecepCtx.ocId)); if(!o) return;
   const it = o.items[ocRecepCtx.itemIdx];
-  const rec = parseFloat(document.getElementById('oc-recep-cant').value)||0;
+  const _raw = String(document.getElementById('oc-recep-cant').value || '').trim();
+  const rec = parseFloat(_raw)||0;
   const lotes = ocRecepLeerLotes();
-  if (rec <= 0) { notify('Cantidad recibida inválida', true); return; }
+  if (_raw === '') { notify('Cargá la cantidad recibida (0 = no ingresó)', true); return; }
+  if (rec < 0) { notify('Cantidad recibida inválida', true); return; }
+  // 0 = no ingresó (2026-12-14): sin lotes ni pallets; faltante por todo lo pedido, pendiente de reclamo.
+  if (rec === 0) {
+    if (!confirm(`${it.producto}: 0 = no ingresó.\n\nNo entra nada al stock y queda un faltante de ${trunc2(it.cantidad)} pendiente de reclamo para Compras.\n\n¿Confirmar?`)) return;
+    o.recepcion = o.recepcion || [];
+    o.recepcion.push({ linea: ocRecepCtx.itemIdx, codigo: it.codigo, producto: it.producto, pedida: it.cantidad, recibida: 0, pos: '', lotes: [], pallets: [],
+      estado: 'ingresado', no_ingreso: true,
+      faltante: { cant: +(+it.cantidad).toFixed(3), estado: 'pendiente',
+        creado_ts: new Date().toLocaleString('es-AR', { day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit' }) } });
+    closeM('oc-recep-modal');
+    notify(`⛔ ${it.producto}: no ingresó · faltante de ${trunc2(it.cantidad)} pendiente de reclamo para Compras`, true);
+    if (ocRenglonesPendientes(o)[0] != null) { await ocGuardar(o, { recepcion: JSON.stringify(o.recepcion) }); ocAbrirRecepcion(o.id); return; }
+    await ocResolverEstadoOC(o);
+    ocPintarKanban();
+    return;
+  }
   if (!lotes.length) { notify('Cargá al menos un lote con vencimiento', true); return; }
   if (lotes.some(l=>!l.lote || !l.venc)) { notify('Cada lote necesita número y vencimiento', true); return; }
   const sumaLotes = lotes.reduce((s,l)=>s+(+l.cant||0),0);
@@ -13358,6 +13379,7 @@ function renderOCHist() {
       let estadoTxt;
       if (r.estado === 'rechazado') estadoTxt = '<span style="color:var(--red)">✕ rechazado</span>';
       else if (r.estado === 'en_recepcion') estadoTxt = `<span style="color:#f59e0b">📦 en recepción — por ubicar${difTxt}</span>`;
+      else if (r.no_ingreso) estadoTxt = `<span style="color:var(--red)">⛔ no ingresó — faltante ${trunc2(r.pedida)}</span>`;
       else estadoTxt = `<span style="color:var(--green)">✓ ingresado${r.pos && r.pos!=='RECEPCIÓN' ? ' en '+r.pos : ''}${difTxt}</span>`;
       return `<tr>
         <td style="padding:4px 8px;font-family:var(--font-mono);color:var(--cyan)">${r.codigo}</td>
