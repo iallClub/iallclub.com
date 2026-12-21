@@ -3,7 +3,7 @@
    - La página: primero la red (para recibir actualizaciones); si no hay señal, la copia guardada.
    - Tipografías de Google: se guardan la primera vez y se usan desde el equipo.
    - Las llamadas a Supabase no pasan por acá: la página maneja su propia cola. */
-const CACHE = 'planillas-llenar-2026-10-25a';
+const CACHE = 'planillas-llenar-2026-12-21a';
 const PAGINA = new URL('./', self.registration.scope).href;
 
 self.addEventListener('install', e => {
