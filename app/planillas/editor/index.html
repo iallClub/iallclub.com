@@ -190,7 +190,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-12-21a';
+const BUILD = '2026-12-21b';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -319,6 +319,12 @@ const DB = {
     row = { cliente_id: CID, created_by: YO.email, ...row };
     if (DEMO) { const r = { id: crypto.randomUUID(), activa: true, tipo: 'registro', version_vigente_id: null, created_at: new Date().toISOString(), deleted_at: null, ...row }; MEM.planillas.push(r); demoHist(r.id, 'creada', { detalle: { codigo: r.codigo, nombre: r.nombre } }); return clone(r); }
     return (await q(sb.from('planillas').insert(row).select()))[0];
+  },
+  async operariosLista() {
+    if (DEMO) return [];
+    const { data, error } = await sb.rpc('planillas_operarios_lista', { p_cliente: CID });
+    if (error) throw error;
+    return data || [];
   },
   async editarPlanilla(id, patch) {
     if (DEMO) {
@@ -695,7 +701,22 @@ function formDatos(p, bloqCodigo) {
     <div class="fg"><label>Verificación por supervisor</label><select id="pd-verif" class="in">${VERIF.map(([k, t]) => `<option value="${k}" ${(p.verificacion || 'no') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <div class="fg"><label>Tolerancia para "fuera de término"</label><select id="pd-tol" class="in">
       ${[[15,'15 minutos'],[30,'30 minutos'],[60,'1 hora'],[120,'2 horas'],[240,'4 horas'],[720,'12 horas'],[1440,'1 día']].map(([m, t]) => `<option value="${m}" ${(p.tolerancia_min ?? 60) === m ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-  </div>`;
+  </div>${opsAsignarHTML(p)}`;
+}
+const normBusq = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function opsAsignarHTML(p) {
+  const lista = ED.opsLista || [];
+  const sel = new Set(p.operarios_asignados || []);
+  if (!ED.opsOk) return `<div class="fg"><label>Quién completa esta planilla</label><div class="hint">No se pudo cargar la lista de operarios. Recargá el editor para verla.</div></div>`;
+  if (!lista.length) return `<div class="fg"><label>Quién completa esta planilla</label><div class="hint">Todavía no hay operarios dados de alta. Los da de alta el responsable en iall Club.</div></div>`;
+  return `<div class="fg"><label>Quién completa esta planilla</label>
+    <input class="in" placeholder="Buscá por nombre…" oninput="event.stopPropagation();filtrarOpsAsig(this.value)">
+    <div class="opsbox">${lista.map(o => `<label class="chk opsitem" data-n="${esc(normBusq(o.nombre))}"><input type="checkbox" class="pd-op" value="${o.id}" ${sel.has(o.id) ? 'checked' : ''}> ${esc(o.nombre)}</label>`).join('')}</div>
+    <div class="hint">Sin marcar ninguno, la planilla la ven todos los operarios.</div></div>`;
+}
+function filtrarOpsAsig(texto) {
+  const n = normBusq(texto);
+  document.querySelectorAll('.opsitem').forEach(el => { el.style.display = el.dataset.n.includes(n) ? '' : 'none'; });
 }
 function leerDatos() {
   return {
@@ -705,7 +726,8 @@ function leerDatos() {
     sector: $('#pd-sector').value.trim() || null,
     frecuencia: $('#pd-frec').value || null,
     verificacion: $('#pd-verif').value,
-    tolerancia_min: Number($('#pd-tol').value)
+    tolerancia_min: Number($('#pd-tol').value),
+    operarios_asignados: ED && ED.opsOk ? [...document.querySelectorAll('.pd-op:checked')].map(x => x.value) : undefined
   };
 }
 
@@ -762,7 +784,9 @@ async function abrirEditor(id) {
     const esq = clone(ver.esquema || { campos: [] });
     esq.campos = esq.campos || [];
     marcar(esq.campos);
-    ED = { pl, ver, esq, publicadas, dirty: false, previewListo: false, modo: 'campos', nuncaPublicada: !pl.version_vigente_id };
+    let opsLista = [], opsOk = false;
+    try { opsLista = await DB.operariosLista(); opsOk = true; } catch (e) { console.error(e); }
+    ED = { pl, ver, esq, publicadas, dirty: false, previewListo: false, modo: 'campos', nuncaPublicada: !pl.version_vigente_id, opsLista, opsOk };
     renderEditor();
   } catch (e) { console.error(e); toast('No se pudo abrir: ' + errMsg(e), true); }
 }
@@ -1337,6 +1361,7 @@ async function guardarDatosPlanilla() {
   if (!d.nombre) throw new Error('La planilla necesita un nombre');
   // el nombre (y el código) de una planilla publicada solo se cambian con "Cambiar código o nombre"
   const patch = { modulo_destino: d.modulo_destino, sector: d.sector, frecuencia: d.frecuencia, verificacion: d.verificacion, tolerancia_min: d.tolerancia_min };
+  if (d.operarios_asignados !== undefined) patch.operarios_asignados = d.operarios_asignados.length ? d.operarios_asignados : null;
   if (ED.nuncaPublicada) patch.nombre = d.nombre;
   if (ED.nuncaPublicada && d.codigo && d.codigo !== ED.pl.codigo) {
     if (!/^[A-Z0-9][A-Z0-9._-]{0,29}$/.test(d.codigo)) throw new Error('El código solo admite letras, números, guiones y puntos');
@@ -1466,7 +1491,9 @@ function imprimirCartel(id) {
     <style>body{font-family:system-ui,sans-serif;text-align:center;margin:0;padding:40px;color:#10201C}
     .c{border:3px solid #0A6B50;border-radius:24px;padding:32px;max-width:520px;margin:0 auto}
     img{width:340px;height:340px;image-rendering:pixelated} h1{font-size:30px;margin:8px 0} .cod{font:600 18px monospace;color:#0A6B50}
-    p{font-size:18px;color:#55635F} .e{font-size:14px;color:#8B9894;margin-top:20px}</style></head>
+    p{font-size:18px;color:#55635F} .e{font-size:14px;color:#8B9894;margin-top:20px}.opsbox{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 10px;margin-top:6px}
+.opsbox .chk{display:flex;align-items:center;gap:8px;padding:6px 0;margin:0}
+</style></head>
     <body><div class="c"><div class="cod">${esc(p.codigo)}</div><h1>${esc(p.nombre)}</h1>
     ${qrImg(url, 10)}<p>Escaneá con el celular para completar la planilla</p>
     <div class="e">${esc(nombreCli())} · iall Club</div></div>
