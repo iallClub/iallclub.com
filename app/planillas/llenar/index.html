@@ -206,7 +206,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-12-21a';
+const BUILD = '2026-12-21b';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -716,14 +716,23 @@ const volverDesdeIdent = () => P_COD ? '' : 'vistaLista()';
 
 function vistaOperarios() {
   clearTimers(); OP = null;
-  const ops = K.operarios || [];
+  const todos = K.operarios || [];
+  const asig = Array.isArray(PL.operarios_asignados) && PL.operarios_asignados.length ? new Set(PL.operarios_asignados) : null;
+  const ops = asig ? todos.filter(o => asig.has(o.id)) : todos;
   $('#app').innerHTML = encabezado(PL.nombre, PL.codigo, volverDesdeIdent()) + `<div class="wrap">
     <h2>¿Quién completa?</h2><p class="lead">Tocá tu nombre.</p>
-    ${ops.length ? ops.map(o => `<button class="pick" onclick="pedirClave('${o.id}')">
-        <span class="av">${esc(iniciales(o.nombre))}</span><span class="nm">${esc(o.nombre)}</span><span class="ar">›</span></button>`).join('')
+    ${ops.length ? `<input class="in" style="margin-bottom:12px" placeholder="Buscá tu nombre…" oninput="filtrarOperarios(this.value)">
+    <div id="oplist">${ops.map(o => `<button class="pick" data-n="${esc(normBusq(o.nombre))}" onclick="pedirClave('${o.id}')">
+        <span class="av">${esc(iniciales(o.nombre))}</span><span class="nm">${esc(o.nombre)}</span><span class="ar">›</span></button>`).join('')}</div>`
       : '<div class="alert e">No hay operarios cargados para este cliente. Pedile al responsable que los dé de alta.</div>'}
   </div>`;
   window.scrollTo(0, 0);
+}
+
+const normBusq = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function filtrarOperarios(texto) {
+  const n = normBusq(texto);
+  document.querySelectorAll('#oplist .pick').forEach(b => { b.style.display = b.dataset.n.includes(n) ? '' : 'none'; });
 }
 
 function pedirClave(id) {
