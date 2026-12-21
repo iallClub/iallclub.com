@@ -190,7 +190,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-11-09a';
+const BUILD = '2026-12-21a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -243,12 +243,16 @@ const TIPOS = {
   lote:        { n:'Lote',              d:'Código de lote' },
   tabla:       { n:'Tabla',             d:'Una fila por cámara, equipo o producto' },
   grilla:      { n:'Grilla de evaluación', d:'Muchos ítems con la misma escala; calcula el % de cumplimiento' },
-  calculo:     { n:'Cálculo',           d:'Multiplica, suma, resta o divide dos números; se calcula solo' }
+  calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide o saca % de varios números, de una fila o de una tabla; se calcula solo' }
 };
 const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','fecha','hora','lote'];
-// Cálculo (2026-11-09): resultado = A (op) B, con A y B campos Número (o Cálculo) anteriores del mismo nivel
-// (en una tabla: columnas anteriores de la misma fila). Se guarda en el registro como un número más.
-const OPS_CALC = [['mult', '×', 'multiplicado por'], ['suma', '+', 'más'], ['resta', '−', 'menos'], ['div', '÷', 'dividido por']];
+// Cálculo (2026-12-21): operandos = lista de campos Número/Cálculo anteriores del mismo nivel (en una tabla: columnas de la misma fila).
+// origen: 'fila' (default) | 'columna' (una columna de una tabla anterior) | 'tabla' (todas las columnas numéricas de una tabla anterior).
+// Campos vacíos y ocultos quedan fuera de la cuenta. Se guarda en el registro como un número más.
+const OPS_CALC = [['suma', '+', 'suma de'], ['prom', 'Promedio', 'promedio de'], ['min', 'Mínimo', 'el más chico de'], ['max', 'Máximo', 'el más grande de'],
+  ['cant', 'Cantidad', 'cantidad de valores cargados'], ['mult', '×', 'multiplicado por'], ['resta', '−', 'menos'], ['div', '÷', 'dividido por'], ['pct', '%', 'porcentaje: primero sobre segundo']];
+const OPS_DOS = ['resta', 'div', 'pct'];                       // exactamente dos operandos
+const OPS_TABLA = [['suma', '+', 'suma'], ['prom', 'Promedio', 'promedio'], ['min', 'Mínimo', 'mínimo'], ['max', 'Máximo', 'máximo'], ['cant', 'Cantidad', 'cantidad de valores']];
 const esNumerico = c => c && (c.tipo === 'numero' || c.tipo === 'calculo');
 
 /* ============================================================
@@ -625,7 +629,7 @@ function difCampo(a, b, out, A, B) {
   if (String(a.etiqueta || '').trim() !== String(b.etiqueta || '').trim()) out.push(`Se renombró ${nomC(a)} a ${n}`);
   if (b.tipo !== 'seccion' && !!a.obligatorio !== !!b.obligatorio) out.push(`${n} pasó a ser ${b.obligatorio ? 'obligatorio' : 'opcional'}`);
   if (a.opciones || b.opciones) difLista(a.opciones, b.opciones, 'la opción', n, out);
-  if (b.tipo === 'numero') {
+  if (b.tipo === 'numero' || b.tipo === 'calculo') {
     const r = c => `${c.min ?? '—'} a ${c.max ?? '—'}${c.unidad ? ' ' + c.unidad : ''}`;
     if (a.min !== b.min || a.max !== b.max || (a.unidad || '') !== (b.unidad || '')) out.push(`${n}: rango aceptable de ${r(a)} a ${r(b)}`);
   }
@@ -633,7 +637,7 @@ function difCampo(a, b, out, A, B) {
     const ca = condTexto(a.si, A), cb = condTexto(b.si, B);
     if (ca !== cb) out.push(!cb ? `${n} ya no tiene condición: se muestra siempre` : !ca ? `${n} ahora se muestra solo si ${cb}` : `${n}: la condición cambió a «solo si ${cb}»`);
   }
-  if (b.tipo === 'calculo' && (a.op !== b.op || JSON.stringify(a.operandos || []) !== JSON.stringify(b.operandos || []))) out.push(`${n}: se cambió la fórmula`);
+  if (b.tipo === 'calculo' && (a.op !== b.op || (a.origen || 'fila') !== (b.origen || 'fila') || a.tabla !== b.tabla || a.columna !== b.columna || JSON.stringify(a.operandos || []) !== JSON.stringify(b.operandos || []))) out.push(`${n}: se cambió la fórmula`);
   if (b.tipo === 'conforme_nc' && !!a.si_nc !== !!b.si_nc) out.push(`${n}: ${b.si_nc ? 'ahora pide' : 'ya no pide'} un dato extra si es No conforme`);
   if (b.tipo === 'tabla') {
     difLista(a.filas, b.filas, 'la fila', n, out);
@@ -854,7 +858,7 @@ function cambiarTipo(c, nuevo) {
     const base = nuevoCampo(nuevo);
     if (esOpc(nuevo) && (c.opciones || []).length) base.opciones = c.opciones;
     if (nuevo === 'numero') ['unidad', 'min', 'max', 'decimales'].forEach(p => { if (c[p] !== undefined) base[p] = c[p]; });
-    if (nuevo === 'calculo') ['unidad', 'decimales'].forEach(p => { if (c[p] !== undefined) base[p] = c[p]; });
+    if (nuevo === 'calculo') ['unidad', 'decimales', 'min', 'max'].forEach(p => { if (c[p] !== undefined) base[p] = c[p]; });
     if (nuevo === 'conforme_nc' && c.si_nc) base.si_nc = c.si_nc;
     const conserva = { etiqueta: c.etiqueta, obligatorio: nuevo === 'grilla' ? (c.obligatorio ?? true) : c.obligatorio, ayuda: c.ayuda, si: c.si, id: c.id };
     const k = c._k, idViejo = c.id;
@@ -1032,16 +1036,44 @@ function campoEd(c, i, n, padreK) {
     case 'calculo': {
       const lista = esCol ? KEYS[padreK].columnas : ED.esq.campos;
       const previos = lista.slice(0, i).filter(x => esNumerico(x) && String(x.etiqueta || '').trim() && asegurarId(x));
-      const ops = c.operandos || ['', ''];
-      const sel = (j) => `<select class="in" data-k="${k}" data-prop="__calc_${j}"><option value="">${previos.length ? 'Elegí un número…' : 'No hay números antes'}</option>
-        ${previos.map(x => `<option value="${x.id}" ${x.id === ops[j] ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select>`;
-      body = `<div class="fg"><label>Fórmula</label>
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center">${sel(0)}
-            <select class="in" data-k="${k}" data-prop="op" style="min-width:64px;font-size:18px;text-align:center">${OPS_CALC.map(([o, s, t]) => `<option value="${o}" title="${t}" ${c.op === o ? 'selected' : ''}>${s}</option>`).join('')}</select>
-            ${sel(1)}</div></div>
+      const tablas = esCol ? [] : ED.esq.campos.slice(0, i).filter(x => x.tipo === 'tabla' && String(x.etiqueta || '').trim() && asegurarId(x));
+      const origen = c.origen || 'fila';
+      const tab = tablas.find(x => x.id === c.tabla);
+      const colsNum = tab ? (tab.columnas || []).filter(x => esNumerico(x) && String(x.etiqueta || '').trim() && asegurarId(x)) : [];
+      const dos = OPS_DOS.includes(c.op);
+      const ops = c.operandos || [];
+      const opts = (lst, val) => lst.map(([o, s, t]) => `<option value="${o}" title="${esc(t)}" ${val === o ? 'selected' : ''}>${esc(s)}${t && lst !== OPS_TABLA ? ' · ' + esc(t) : ''}</option>`).join('');
+      let queCalcula;
+      if (origen === 'fila') {
+        const filas = ops.map((id, j) => `<div style="display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:6px">
+            <select class="in" data-k="${k}" data-prop="__calc_${j}"><option value="">${previos.length ? 'Elegí un número…' : 'No hay números antes'}</option>
+              ${previos.map(x => `<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select>
+            ${!dos && ops.length > 1 ? `<button type="button" class="ico del" title="Quitar" onclick="calcQuitar('${k}',${j})">✕</button>` : '<span></span>'}</div>`).join('');
+        queCalcula = `<div class="fg"><label>Números a usar</label>${filas}
+            ${dos ? '' : `<button type="button" class="btn sec sm" onclick="calcAgregar('${k}')">+ Agregar número</button>`}</div>`;
+      } else {
+        queCalcula = `<div class="grid2"><div class="fg"><label>Tabla</label>
+            <select class="in" data-k="${k}" data-prop="__calc_tabla"><option value="">${tablas.length ? 'Elegí una tabla…' : 'No hay tablas antes'}</option>
+              ${tablas.map(x => `<option value="${x.id}" ${x.id === c.tabla ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select></div>
+          ${origen === 'columna' ? `<div class="fg"><label>Columna</label>
+              <select class="in" data-k="${k}" data-prop="__calc_columna"><option value="">${tab ? 'Elegí una columna numérica…' : 'Elegí primero la tabla'}</option>
+              ${colsNum.map(x => `<option value="${x.id}" ${x.id === c.columna ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select></div>` : ''}</div>
+          <div class="hint">${origen === 'columna' ? 'Usa los valores de esa columna en todas las filas cargadas.' : 'Usa todas las columnas numéricas de la tabla, en todas las filas cargadas.'}</div>`;
+      }
+      const opLista = origen === 'fila' ? OPS_CALC : OPS_TABLA;
+      body = `<div class="fg"><label>Qué calcula</label><div class="grid2">
+          <select class="in" data-k="${k}" data-prop="__calc_origen">
+            <option value="fila" ${origen === 'fila' ? 'selected' : ''}>Números de esta fila o planilla</option>
+            ${esCol ? '' : `<option value="columna" ${origen === 'columna' ? 'selected' : ''} ${tablas.length ? '' : 'disabled'}>Una columna de una tabla</option>
+            <option value="tabla" ${origen === 'tabla' ? 'selected' : ''} ${tablas.length ? '' : 'disabled'}>Todas las columnas numéricas de una tabla</option>`}
+          </select>
+          <select class="in" data-k="${k}" data-prop="__calc_op">${opts(opLista, c.op)}</select></div></div>
+        ${queCalcula}
         <div class="grid4"><div class="fg"><label>Unidad</label>${inp('unidad', 'u')}</div>
-          <div class="fg"><label>Decimales</label><select class="in" data-k="${k}" data-prop="decimales">${[0,1,2,3].map(d => `<option ${Number(c.decimales ?? 0) === d ? 'selected' : ''}>${d}</option>`).join('')}</select></div></div>
-        <div class="hint">El operario no lo carga: se calcula solo con ${esCol ? 'las columnas anteriores de la misma fila' : 'los números cargados antes'} y queda guardado en el registro.</div>`; break;
+          <div class="fg"><label>Decimales</label><select class="in" data-k="${k}" data-prop="decimales">${[0,1,2,3].map(d => `<option ${Number(c.decimales ?? 0) === d ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+          <div class="fg"><label>Mínimo aceptable</label>${inp('min', '—', 'number', 'step="any"')}</div>
+          <div class="fg"><label>Máximo aceptable</label>${inp('max', '—', 'number', 'step="any"')}</div></div>
+        <div class="hint">El operario no lo carga: se calcula solo y queda guardado en el registro. Los campos vacíos no entran en la cuenta. Si el resultado queda fuera de mínimo y máximo, se marca en pantalla, pero el registro se guarda igual.</div>`; break;
     }
     case 'opcion': case 'multiple': body = `<div class="fg"><label>Opciones (una por línea)</label>${lineas('opciones', 'Amonio cuaternario\nHipoclorito')}</div>`; break;
     case 'conforme_nc': {
@@ -1128,9 +1160,25 @@ function aplicar(t, esChange) {
     marcarSucio(); return rerenderCampo(c);
   }
   else if (prop === '__tipo') { if (esChange) cambiarTipo(c, t.value); return; }
-  else if (prop === '__calc_0' || prop === '__calc_1') {
+  else if (prop === '__calc_origen') {
     if (!esChange) return;
-    c.operandos = (c.operandos || ['', '']).slice(0, 2); c.operandos[prop === '__calc_0' ? 0 : 1] = t.value;
+    c.origen = t.value === 'fila' ? undefined : t.value;
+    delete c.tabla; delete c.columna;
+    if (!c.origen) { c.op = OPS_CALC.some(x => x[0] === c.op) ? c.op : 'suma'; c.operandos = ['', '']; }
+    else { c.op = OPS_TABLA.some(x => x[0] === c.op) ? c.op : 'suma'; delete c.operandos; }
+    marcarSucio(); return renderCampos();
+  }
+  else if (prop === '__calc_op') {
+    if (!esChange) return;
+    c.op = t.value;
+    if (OPS_DOS.includes(c.op)) { c.operandos = (c.operandos || []).slice(0, 2); while (c.operandos.length < 2) c.operandos.push(''); }
+    marcarSucio(); return renderCampos();
+  }
+  else if (prop === '__calc_tabla') { if (!esChange) return; c.tabla = t.value || undefined; delete c.columna; marcarSucio(); return renderCampos(); }
+  else if (prop === '__calc_columna') { if (!esChange) return; c.columna = t.value || undefined; marcarSucio(); return renderCampos(); }
+  else if (/^__calc_\d+$/.test(prop)) {
+    if (!esChange) return;
+    c.operandos = (c.operandos || []).slice(); c.operandos[Number(prop.slice(7))] = t.value;
     marcarSucio(); return enviarPreview();
   }
   else if (prop.startsWith('__si')) {   // condiciones
@@ -1159,6 +1207,12 @@ function aplicar(t, esChange) {
 function marcarSucio() { if (!ED) return; ED.dirty = true; const s = $('#ed-state'); if (s) { s.textContent = 'Cambios sin guardar'; s.className = 'state dirty'; } }
 function rerenderCampo(c) { renderCampos(); }
 
+function calcAgregar(k) { const c = KEYS[k]; c.operandos = (c.operandos || []).concat(['']); marcarSucio(); renderCampos(); }
+function calcQuitar(k, j) {
+  const c = KEYS[k]; c.operandos = (c.operandos || []).filter((_, x) => x !== j);
+  if (!c.operandos.length) c.operandos = [''];
+  marcarSucio(); renderCampos();
+}
 function listaDe(padreK) { return padreK ? KEYS[padreK].columnas : ED.esq.campos; }
 function agregarCampo(tipo) { const c = nuevoCampo(tipo); ED.esq.campos.push(c); marcarSucio(); renderCampos(c._k); }
 function agregarColumna(padreK, tipo) { const c = nuevoCampo(tipo); delete c.ayuda; KEYS[padreK].columnas.push(c); marcarSucio(); renderCampos(c._k); }
@@ -1201,10 +1255,21 @@ function validar() {
     if ((c.tipo === 'opcion' || c.tipo === 'multiple') && (!c.opciones || c.opciones.length < 2)) errs.push([c._k, `${nom}: necesita al menos 2 opciones`]);
     if (c.tipo === 'numero' && c.min != null && c.max != null && c.min > c.max) errs.push([c._k, `${nom}: el mínimo es mayor que el máximo`]);
     if (c.tipo === 'calculo') {
-      const ops = c.operandos || [], idx = l.indexOf(c);
-      if (ops.length < 2 || !ops[0] || !ops[1]) errs.push([c._k, `${nom}: elegí los dos números de la fórmula`]);
-      else if (ops.some(id => { const r = l.find(x => x.id === id); return !r || !esNumerico(r) || l.indexOf(r) >= idx; }))
-        errs.push([c._k, `${nom}: la fórmula usa un número que ya no está antes que este campo`]);
+      const ops = c.operandos || [], idx = l.indexOf(c), agg = c.origen === 'columna' || c.origen === 'tabla';
+      if (agg) {
+        const t = l.find(x => x.id && x.id === c.tabla);
+        if (dentro) errs.push([c._k, `${nom}: dentro de una tabla solo se pueden usar números de la misma fila`]);
+        else if (!t || t.tipo !== 'tabla' || l.indexOf(t) >= idx) errs.push([c._k, `${nom}: elegí una tabla anterior a este campo`]);
+        else if (c.origen === 'columna' && !(t.columnas || []).some(x => x.id === c.columna && esNumerico(x))) errs.push([c._k, `${nom}: elegí una columna numérica de la tabla`]);
+        else if (c.origen === 'tabla' && !(t.columnas || []).some(esNumerico)) errs.push([c._k, `${nom}: la tabla no tiene columnas numéricas`]);
+        if (!OPS_TABLA.some(x => x[0] === c.op)) errs.push([c._k, `${nom}: la operación no sirve para una tabla`]);
+      } else {
+        const dos = OPS_DOS.includes(c.op), elegidos = ops.filter(Boolean);
+        if (dos ? (ops.length !== 2 || elegidos.length !== 2) : elegidos.length < 1) errs.push([c._k, dos ? `${nom}: esta operación necesita exactamente dos números` : `${nom}: elegí al menos un número`]);
+        else if (elegidos.some(id => { const r = l.find(x => x.id === id); return !r || !esNumerico(r) || l.indexOf(r) >= idx; }))
+          errs.push([c._k, `${nom}: la fórmula usa un número que ya no está antes que este campo`]);
+      }
+      if (c.min != null && c.max != null && c.min > c.max) errs.push([c._k, `${nom}: el mínimo es mayor que el máximo`]);
     }
     if (c.tipo === 'conforme_nc' && c.si_nc && !String(c.si_nc.etiqueta || '').trim()) errs.push([c._k, `${nom}: falta el nombre del dato a pedir si es No conforme`]);
     if (c.tipo === 'tabla') {
