@@ -69,6 +69,10 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
 .num .u{color:var(--muted);font-weight:600}
 .calc output{display:inline-block;min-width:120px;font:600 22px var(--mono);background:var(--soft);border:1.5px dashed var(--line);border-radius:12px;padding:10px 14px;color:var(--acc-dk)}
 .calc .fx{color:var(--faint);font-size:13px;margin-top:6px}
+.calc output.fuera{background:var(--warn-bg);color:var(--warn-ink);border-color:var(--warn)}
+/* aviso visual de cálculo fuera de rango: solo se ve, no impide guardar */
+.f.pulse{animation:titila 1s ease-in-out infinite}
+@keyframes titila{50%{box-shadow:0 0 0 6px rgba(242,169,59,.35)}}
 .opts{display:flex;flex-wrap:wrap;gap:8px}
 .opt{min-height:52px;padding:10px 18px;border:1.5px solid var(--line);border-radius:12px;background:#fff;font-weight:600;cursor:pointer;flex:1 1 auto}
 .opt.on{background:var(--acc-dk);border-color:var(--acc-dk);color:#fff}
@@ -202,7 +206,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-11-09a';
+const BUILD = '2026-12-21a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -411,35 +415,101 @@ function hermanos(path) {
   const t = (PL.esquema.campos || []).find(c => c.id === ps[0]);
   return (t && t.columnas) || [];
 }
+/* ---------- cálculo (2026-12-21) ----------
+   operandos: lista de campos (o columnas de la fila). origen 'columna' | 'tabla' toma valores de una tabla anterior.
+   Vacíos y ocultos quedan fuera de la cuenta; resta, división y % exigen exactamente dos números válidos. */
+const OPS_DOS_LL = ['resta', 'div', 'pct'];
+function valorOperando(id, base, hs, ps, prof) {
+  const def = hs.find(x => x.id === id), p = base.concat(id).join('.');
+  if (!def) return null;
+  if (ps.length === 1 && ocultosCache && ocultosCache.has(id)) return 'oculto';
+  return def.tipo === 'calculo' ? calcular(def, p, (prof || 0) + 1) : numero(getVal(p));
+}
+function aplicarOperacion(op, nums, decimales) {
+  if (!nums.length && op !== 'cant') return null;
+  let r;
+  switch (op) {
+    case 'suma': r = nums.reduce((s, x) => s + x, 0); break;
+    case 'mult': r = nums.reduce((s, x) => s * x, 1); break;
+    case 'prom': r = nums.reduce((s, x) => s + x, 0) / nums.length; break;
+    case 'min':  r = Math.min(...nums); break;
+    case 'max':  r = Math.max(...nums); break;
+    case 'cant': r = nums.length; break;
+    case 'resta': r = nums[0] - nums[1]; break;
+    case 'div':  r = nums[1] === 0 ? null : nums[0] / nums[1]; break;
+    case 'pct':  r = nums[1] === 0 ? null : nums[0] / nums[1] * 100; break;
+    default: r = null;
+  }
+  if (r === null || !isFinite(r)) return null;
+  const f = Math.pow(10, Number(decimales ?? 0));
+  return Math.round(r * f) / f;
+}
+function calcularColumna(c) {
+  const t = (PL.esquema.campos || []).find(x => x.id === c.tabla);
+  if (!t || t.tipo !== 'tabla') return null;
+  const cols = (t.columnas || []).filter(x => c.origen === 'columna' ? x.id === c.columna : (x.tipo === 'numero' || x.tipo === 'calculo'));
+  const filas = Array.isArray(VAL[c.tabla]) ? VAL[c.tabla] : [];
+  const nums = [];
+  filas.forEach((f, i) => cols.forEach(col => {
+    const p = `${c.tabla}.${i}.${col.id}`;
+    const v = col.tipo === 'calculo' ? calcular(col, p, 1) : numero(getVal(p));
+    if (typeof v === 'number' && !isNaN(v)) nums.push(v);
+  }));
+  return aplicarOperacion(c.op, nums, c.decimales);
+}
 function calcular(c, path, prof) {
   if ((prof || 0) > 10) return null;
+  if (c.origen === 'columna' || c.origen === 'tabla') return calcularColumna(c);
   const ps = path.split('.'), base = ps.slice(0, -1), hs = hermanos(path);
-  const vals = (c.operandos || []).slice(0, 2).map(id => {
-    const def = hs.find(x => x.id === id), p = base.concat(id).join('.');
-    if (!def) return null;
-    if (ps.length === 1 && ocultosCache && ocultosCache.has(id)) return null;
-    return def.tipo === 'calculo' ? calcular(def, p, (prof || 0) + 1) : numero(getVal(p));
-  });
-  if (vals.length < 2 || vals.some(v => v === null || isNaN(v))) return null;
-  const [a, b] = vals;
-  const r = c.op === 'suma' ? a + b : c.op === 'resta' ? a - b : c.op === 'div' ? (b === 0 ? null : a / b) : a * b;
-  if (r === null || !isFinite(r)) return null;
-  const d = Number(c.decimales ?? 0), f = Math.pow(10, d);
-  return Math.round(r * f) / f;
+  const ids = (c.operandos || []).filter(Boolean);
+  const dos = OPS_DOS_LL.includes(c.op);
+  if (dos && (ids.length !== 2 || (c.operandos || []).length !== 2)) return null;
+  const nums = [];
+  for (const id of ids) {
+    const v = valorOperando(id, base, hs, ps, prof);
+    if (dos) { if (typeof v !== 'number' || isNaN(v)) return null; nums.push(v); }      // en resta, división y % un vacío anula
+    else if (typeof v === 'number' && !isNaN(v)) nums.push(v);                          // en el resto, vacíos y ocultos no cuentan
+  }
+  return aplicarOperacion(c.op, nums, c.decimales);
+}
+// fuera de mínimo y máximo: devuelve el texto del aviso (o null). Solo visual; el registro se guarda igual.
+function calcFuera(c, path) {
+  const v = calcular(c, path);
+  if (v === null || v === undefined) return null;
+  const fuera = (c.min != null && v < c.min) || (c.max != null && v > c.max);
+  return fuera ? `Fuera de rango (${rangoTxt(c)})` : null;
 }
 const fmtCalc = (c, v) => v === null || v === undefined ? '—' : Number(v).toLocaleString('es-AR', { minimumFractionDigits: Number(c.decimales ?? 0), maximumFractionDigits: Number(c.decimales ?? 0) });
 const SIM_CALC = { mult: '×', suma: '+', resta: '−', div: '÷' };
+const ETQ_CALC = { suma: 'Suma', prom: 'Promedio', min: 'Mínimo', max: 'Máximo', cant: 'Cantidad', mult: 'Producto', resta: 'Resta', div: 'División', pct: 'Porcentaje' };
 function formulaTxt(c, path) {
   const hs = hermanos(path), nom = id => { const d = hs.find(x => x.id === id); return d ? (d.etiqueta || id) : '?'; };
-  const ops = c.operandos || [];
-  return `${nom(ops[0])} ${SIM_CALC[c.op] || '×'} ${nom(ops[1])}`;
+  const ops = (c.operandos || []).filter(Boolean);
+  if (c.origen === 'columna' || c.origen === 'tabla') {
+    const t = (PL.esquema.campos || []).find(x => x.id === c.tabla);
+    const col = t && (t.columnas || []).find(x => x.id === c.columna);
+    return `${ETQ_CALC[c.op] || c.op} de ${c.origen === 'columna' ? (col ? col.etiqueta : '?') : 'todas las columnas numéricas'} en ${t ? t.etiqueta : '?'}`;
+  }
+  if (OPS_DOS_LL.includes(c.op)) return `${nom(ops[0])} ${c.op === 'resta' ? '−' : '÷'} ${nom(ops[1])}${c.op === 'pct' ? ' × 100' : ''}`;
+  return `${ETQ_CALC[c.op] || 'Suma'} de ${ops.map(nom).join(', ')}`;
 }
 // refresca en pantalla todos los resultados (se llama al tipear cualquier número)
 function actualizarCalculos() {
   document.querySelectorAll('output[data-calc]').forEach(o => {
     const p = o.dataset.calc, c = REG[p]; if (!c) return;
     o.textContent = fmtCalc(c, calcular(c, p)) + (c.unidad ? ' ' + c.unidad : '');
+    pintarFueraCalc(o, c, p);
   });
+}
+// aviso visual de fuera de rango: marco que titila y cartel; no impide guardar
+function pintarFueraCalc(o, c, p) {
+  const f = o.closest('.f'), msg = calcFuera(c, p);
+  o.classList.toggle('fuera', !!msg);
+  if (!f) return;
+  f.classList.toggle('warn', !!msg); f.classList.toggle('pulse', !!msg);
+  let m = f.querySelector(':scope > .msg.w.calc-w');
+  if (msg) { if (!m) { m = document.createElement('div'); m.className = 'msg w calc-w'; f.appendChild(m); } m.textContent = msg; }
+  else if (m) m.remove();
 }
 let ocultosCache = null;
 
@@ -783,8 +853,10 @@ function cambiarFecha(v) {
 function campoHTML(c, path) {
   REG[path] = c;
   if (c.tipo === 'seccion') return `<div class="sec">${esc(c.etiqueta)}</div>`;
-  const cls = ERRS[path] ? ' err' : (WARNS[path] ? ' warn' : '');
-  const msg = ERRS[path] ? `<div class="msg e">${esc(ERRS[path])}</div>` : (WARNS[path] ? `<div class="msg w">${esc(WARNS[path])}</div>` : '');
+  const cf = c.tipo === 'calculo' ? calcFuera(c, path) : null;
+  const cls = ERRS[path] ? ' err' : ((WARNS[path] || cf) ? ' warn' + (cf ? ' pulse' : '') : '');
+  const msg = ERRS[path] ? `<div class="msg e">${esc(ERRS[path])}</div>`
+    : (WARNS[path] ? `<div class="msg w">${esc(WARNS[path])}</div>` : (cf ? `<div class="msg w calc-w">${esc(cf)}</div>` : ''));
   return `<div class="f${cls}" id="w-${path}">
     <span class="lb">${esc(c.etiqueta || c.id)}${c.obligatorio ? '<span class="req">*</span>' : ''}</span>
     ${c.ayuda ? `<div class="help">${esc(c.ayuda)}</div>` : ''}
@@ -804,7 +876,7 @@ function controlHTML(c, path) {
         ${c.unidad ? `<span class="u">${esc(c.unidad)}</span>` : ''}</div>`;
     case 'calculo': {
       const r = calcular(c, path);
-      return `<div class="calc"><output data-calc="${path}">${esc(fmtCalc(c, r))}${c.unidad ? ' ' + esc(c.unidad) : ''}</output>
+      return `<div class="calc"><output data-calc="${path}" class="${calcFuera(c, path) ? 'fuera' : ''}">${esc(fmtCalc(c, r))}${c.unidad ? ' ' + esc(c.unidad) : ''}</output>
         <div class="fx">${esc(formulaTxt(c, path))} · se calcula solo</div></div>`;
     }
     case 'fecha': return inp('date');
@@ -912,12 +984,12 @@ function elegirGrilla(path, itemId, i) {
   if (!Object.keys(ERRS).some(k => k.startsWith(path + '.'))) delete ERRS[path];
   actualizar(path);
 }
-function agregarFila(path) { getVal(path).push({}); rerender(path); }
+function agregarFila(path) { getVal(path).push({}); rerender(path); actualizarCalculos(); }
 function quitarFila(path, i) {
   getVal(path).splice(i, 1);
   Object.keys(ERRS).filter(k => k.startsWith(path + '.')).forEach(k => delete ERRS[k]);
   Object.keys(WARNS).filter(k => k.startsWith(path + '.')).forEach(k => delete WARNS[k]);
-  rerender(path);
+  rerender(path); actualizarCalculos();
 }
 
 function revisarNumero(path) {
@@ -935,7 +1007,12 @@ function validar(soloIds) {      // soloIds: Set de ids raíz a validar (un paso
   const errs = {}, warns = {}, alertas = [];
   const oc = ocultos();
   const check = (c, path, datos) => {
-    if (c.tipo === 'seccion' || c.tipo === 'calculo') return;
+    if (c.tipo === 'seccion') return;
+    if (c.tipo === 'calculo') {       // fuera de rango: aviso visual y entrada en _alertas; no bloquea el guardado
+      const f = calcFuera(c, path);
+      if (f) { warns[path] = f; alertas.push({ campo: path, valor: calcular(c, path), min: c.min ?? null, max: c.max ?? null, tipo: 'calculo' }); }
+      return;
+    }
     const v = getVal(path);
     if (c.tipo === 'grilla') {
       const vals = (v && v.v) || {}, obs = (v && v.o) || {};
@@ -1039,9 +1116,10 @@ function guardar() {
     return alerta(PREVIEW ? 'Vista previa · faltan datos' : 'Faltan datos', nErr === 1 ? 'Hay 1 dato para completar o corregir (marcado en rojo).' : `Hay ${nErr} datos para completar o corregir (marcados en rojo).`);
   }
   if (PREVIEW) return alerta('Vista previa', 'La planilla quedó bien completada' + (alertas.length ? `, con ${alertas.length} valor(es) fuera de rango` : '') + '. En la vista previa no se guarda nada.');
-  if (alertas.length) {
+  const numAl = alertas.filter(a => a.tipo !== 'calculo');   // los cálculos fuera de rango no piden confirmación
+  if (numAl.length) {
     return confirmar('Valores fuera de rango',
-      `${alertas.length === 1 ? 'Hay 1 valor' : `Hay ${alertas.length} valores`} fuera del rango aceptable (marcados en naranja). Se van a guardar así y quedan registrados como desvío. ¿Confirmás?`,
+      `${numAl.length === 1 ? 'Hay 1 valor' : `Hay ${numAl.length} valores`} fuera del rango aceptable (marcados en naranja). Se van a guardar así y quedan registrados como desvío. ¿Confirmás?`,
       'Sí, guardar', () => enviar(alertas));
   }
   enviar(alertas);
