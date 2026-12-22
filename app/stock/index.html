@@ -2013,7 +2013,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-14a';
+const BUILD = '2026-12-22a';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -9735,7 +9735,7 @@ function pedNormalizar(r) {
   const staging = parse(r.staging);
   const s0 = staging[0] || {};
   return { id:r.id, n_op:r.n_op, fecha_op:r.fecha_op, estado:r.estado||'pendiente',
-    items:parse(r.items), staging, created_at:r.created_at, destino: r.destino || null,
+    items:parse(r.items), staging, created_at:r.created_at, destino: r.destino || null, op_base: r.op_base || null,
     preparado_por: r.preparado_por || null, preparado_at: r.preparado_at || null,
     cerrado_por: r.cerrado_por || null, cerrado_at: r.cerrado_at || null,
     dur_staging: r.dur_staging || null, consumo: parse(r.consumo),
@@ -9857,6 +9857,7 @@ function pedToRow(p, isNew) {
   ['preparado_por','preparado_at','cerrado_por','cerrado_at','dur_staging'].forEach(k => { if (p[k]) row[k] = p[k]; });
   if (Array.isArray(p.consumo) && p.consumo.length) row.consumo = JSON.stringify(p.consumo);
   if (p.destino) row.destino = p.destino;
+  if (p.op_base) row.op_base = p.op_base;   // número original de la OP dividida (2026-12-22)
   if (p.dp_pos) row.dp_pos = p.dp_pos;   // posición en el DP (2026-11-29)
   if (Array.isArray(p.sobrante)) row.sobrante = JSON.stringify(p.sobrante);
   // OP a Depósito Producción (2026-11-17): lo que se toma del DP y el pedido original
@@ -9895,7 +9896,7 @@ function pedAutoNombre(inp) {
   const it = stock[cod] || catalogo.find(c => c.codigo === cod);
   if (it) { const prod = inp.parentElement.querySelector('.pi-prod'); if (prod && !prod.value) prod.value = it.producto || it.nombre || ''; }
 }
-async function pedGuardarNueva() {
+async function pedGuardarNuevaLegacy() {
   const n_op = (document.getElementById('ped-n-op').value || '').trim();
   const fecha_op = document.getElementById('ped-fecha').value || null;
   if (!n_op) { notify('Indicá el N° OP', true); return; }
@@ -9929,6 +9930,166 @@ async function pedGuardarNueva() {
 }
 
 // ── #3 Import Excel de OP ──
+// ══════════════════════════════════════════════════════════════════════
+// FASE A1 · División de la OP por destino (2026-12-22)
+// Cada ítem toma su destino por defecto según el tipo del Maestro (MP → DC, Insumo → DP).
+// Antes de crear, se revisa y se confirma. Se crea una sub-OP por destino: OP-00159-DP / OP-00159-DC.
+// ══════════════════════════════════════════════════════════════════════
+function pedTipoDe(codigo) {
+  const c = (typeof catalogo !== 'undefined' ? catalogo : []).find(x => x.codigo === codigo);
+  if (!c) return null;                       // no está en el Maestro: hay que elegirlo a mano
+  return c.tipo === 'ENV' ? 'ENV' : 'MP';
+}
+function pedDestinoPorTipo(tipo) {
+  const disp = (typeof DEPOSITOS !== 'undefined' ? DEPOSITOS : []).map(d => d.codigo);
+  let want = tipo === 'ENV' ? 'DP' : 'DC';
+  if (disp.length && !disp.includes(want)) want = disp[0];
+  return want;
+}
+const pedRvEsc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// Devuelve una promesa con las sub-OP confirmadas ([{n_op, destino, items}]) o null si se cancela.
+function pedRevisarDestinos(base, items, dGen) {
+  return new Promise(resolve => {
+    const rows = (items || []).map(i => {
+      const tipoMaestro = pedTipoDe(i.codigo);
+      const tipo = tipoMaestro || i.tipo || null;
+      return { codigo: i.codigo, producto: i.producto || '', cantidad: +i.cantidad || 0,
+        tipo, tipoFijado: !!tipoMaestro, destino: dGen || (tipo ? pedDestinoPorTipo(tipo) : 'DP') };
+    });
+    const deps = (typeof DEPOSITOS !== 'undefined' ? DEPOSITOS : []).map(d => d.codigo);
+    const opts = (arr, sel) => arr.map(v => `<option value="${pedRvEsc(v)}"${v === sel ? ' selected' : ''}>${pedRvEsc(v)}</option>`).join('');
+    const sel = 'padding:6px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;font-size:13px';
+    let ov = document.getElementById('ped-rev-modal'); if (ov) ov.remove();
+    ov = document.createElement('div'); ov.id = 'ped-rev-modal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px';
+    document.body.appendChild(ov);
+    const cerrar = v => { ov.remove(); resolve(v); };
+    const grupos = () => {
+      const g = {};
+      rows.forEach(r => { if (r.tipo) (g[r.destino] = g[r.destino] || []).push(r); });
+      return g;
+    };
+    const pintar = () => {
+      const sinTipo = rows.filter(r => !r.tipo).length;
+      const g = grupos();
+      const resumen = Object.keys(g).sort().map(d => `<b>${pedRvEsc(base)}-${pedRvEsc(d)}</b> · ${g[d].length} ítem${g[d].length !== 1 ? 's' : ''}`).join('<br>');
+      ov.innerHTML = `<div style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:14px;max-width:860px;width:100%;max-height:90vh;overflow:auto;padding:18px;font-family:inherit">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <h3 style="margin:0;font-size:17px">Revisar destinos · OP ${pedRvEsc(base)}</h3>
+          <span id="ped-rev-x" style="margin-left:auto;cursor:pointer;font-size:18px">✕</span></div>
+        <div style="font-size:12px;color:#94a3b8;margin-bottom:10px">Por defecto: materia prima va a DC e insumo a DP. Podés mandar toda la OP a un solo depósito o cambiar un ítem puntual.</div>
+        <label style="font-size:12px;display:block;margin-bottom:10px">Mandar toda la OP a
+          <select id="ped-rev-gen" style="${sel};margin-left:6px"><option value="">— según tipo —</option>${opts(deps, '')}</select></label>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead><tr style="text-align:left;color:#94a3b8;font-size:11px;text-transform:uppercase"><th style="padding:6px">Código</th><th style="padding:6px">Producto</th><th style="padding:6px;text-align:right">Cant.</th><th style="padding:6px">Tipo</th><th style="padding:6px">Destino</th></tr></thead>
+          <tbody>${rows.map((r, i) => `<tr style="border-top:1px solid #334155">
+            <td style="padding:6px">${pedRvEsc(r.codigo)}</td>
+            <td style="padding:6px">${pedRvEsc(r.producto)}</td>
+            <td style="padding:6px;text-align:right">${r.cantidad}</td>
+            <td style="padding:6px">${r.tipoFijado ? (r.tipo === 'ENV' ? 'Insumo' : 'Materia prima')
+              : `<select data-i="${i}" data-k="tipo" style="${sel}"><option value="">— elegir —</option><option value="MP"${r.tipo === 'MP' ? ' selected' : ''}>Materia prima</option><option value="ENV"${r.tipo === 'ENV' ? ' selected' : ''}>Insumo</option></select>`}
+              ${r.tipoFijado ? '' : '<div style="font-size:11px;color:#f59e0b">No está en el Maestro</div>'}</td>
+            <td style="padding:6px"><select data-i="${i}" data-k="destino" style="${sel}">${opts(deps, r.destino)}</select></td></tr>`).join('')}</tbody></table>
+        <div style="margin-top:12px;font-size:13px">${sinTipo ? `<div style="color:#f59e0b;margin-bottom:6px">⚠ Falta elegir el tipo de ${sinTipo} ítem${sinTipo > 1 ? 's' : ''}.</div>` : ''}
+          <div>Se crean:<br>${resumen || '—'}</div></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+          <button id="ped-rev-cancel" style="padding:8px 14px;border-radius:6px;border:1px solid #475569;background:transparent;color:#e2e8f0;cursor:pointer">Cancelar</button>
+          <button id="ped-rev-ok" style="padding:8px 14px;border-radius:6px;border:1px solid #10b981;background:transparent;color:#10b981;font-weight:600;cursor:pointer">Continuar</button></div></div>`;
+    };
+    ov.addEventListener('change', e => {
+      const t = e.target;
+      if (t.id === 'ped-rev-gen') { rows.forEach(r => { if (t.value) r.destino = t.value; else if (r.tipo) r.destino = pedDestinoPorTipo(r.tipo); }); pintar(); return; }
+      const i = +t.dataset.i; const r = rows[i]; if (!r) return;
+      if (t.dataset.k === 'tipo') { r.tipo = t.value || null; if (r.tipo) r.destino = pedDestinoPorTipo(r.tipo); }
+      if (t.dataset.k === 'destino') r.destino = t.value;
+      pintar();
+    });
+    ov.addEventListener('click', e => {
+      const id = e.target.id;
+      if (id === 'ped-rev-x' || id === 'ped-rev-cancel') return cerrar(null);
+      if (id !== 'ped-rev-ok') return;
+      if (rows.some(r => !r.tipo)) { notify('Elegí el tipo de los ítems que no están en el Maestro', true); return; }
+      const g = grupos();
+      const subs = Object.keys(g).sort().map(d => ({ n_op: `${base}-${d}`, destino: d,
+        items: g[d].map(r => ({ codigo: r.codigo, producto: r.producto, cantidad: r.cantidad, tipo: r.tipo })) }));
+      const txt = subs.map(s => `• ${s.n_op}: ${s.items.map(i => i.codigo).join(', ')}`).join('\n');
+      if (!confirm(`Confirmar la OP ${base}:\n\n${txt}\n\n¿Crear estas sub-OP?`)) return;
+      cerrar(subs);
+    });
+    pintar();
+  });
+}
+// Crea una sub-OP por destino. meta: {base, fecha_op, items (OP completa), pt, producto_fabricar}
+async function pedCrearSubOPs(subs, meta) {
+  const res = { ok: 0, fail: 0, msgs: [] };
+  const completa = (meta.items || []).map(i => ({ codigo: i.codigo, producto: i.producto || '', cantidad: +i.cantidad || 0 }));
+  for (const s of subs) {
+    const p = { id: 'tmp-' + Date.now() + Math.random().toString(36).slice(2, 6), n_op: s.n_op, op_base: meta.base,
+      fecha_op: meta.fecha_op || null, estado: 'pendiente', items: s.items, items_orig: completa, staging: [], destino: s.destino };
+    const pt = meta.pt || {};
+    if (pt.producto) { p.pt_producto = pt.producto; p.producto_fabricar = meta.producto_fabricar || (pt.producto + (pt.cantidad ? ' ×' + pt.cantidad : '')); }
+    if (pt.cantidad > 0) p.pt_cantidad = pt.cantidad;
+    if (pt.codigo) p.pt_codigo = pt.codigo;
+    if (dpoEsProd(s.destino)) { try { const libre = await dpoLibre(dpoDep(s.destino)); dpoAsignar(p, libre); const r = dpoResumen(p); if (r) res.msgs.push(`${s.n_op}: ${r}`); } catch (e) { console.warn('[DP primero]', e); } }
+    pedidos.unshift(p);
+    if (await pedGuardar(p)) res.ok++; else res.fail++;
+  }
+  pedPintarKanban();
+  return res;
+}
+// Carga manual de OP (reemplaza a la versión anterior, que quedó como pedGuardarNuevaLegacy)
+async function pedGuardarNueva() {
+  const n_op = (document.getElementById('ped-n-op').value || '').trim();
+  const fecha_op = document.getElementById('ped-fecha').value || null;
+  if (!n_op) { notify('Indicá el N° OP', true); return; }
+  const items = [...document.querySelectorAll('#ped-items .ped-item-row')].map(r => ({
+    codigo: r.querySelector('.pi-cod').value.trim(),
+    producto: r.querySelector('.pi-prod').value.trim(),
+    cantidad: parseFloat(r.querySelector('.pi-cant').value) || 0
+  })).filter(i => i.codigo && i.cantidad > 0);
+  if (!items.length) { notify('Agregá al menos un ítem con cantidad', true); return; }
+  const est = pedEstadoNumero({ n_op, items });
+  if (est.tipo === 'cargada') { notify(`⛔ La OP ${n_op} ya está cargada con los mismos ítems`, true); return; }
+  let base = n_op;
+  if (est.tipo === 'repetido') {
+    if (!confirm(`Ya existe una OP con el N° ${n_op} pero con OTROS ítems.\n\nAceptar → cargarla como "${est.sufijo}".\nCancelar → no cargarla.`)) return;
+    base = est.sufijo;
+  }
+  const ptProd = (document.getElementById('ped-pt-prod')?.value || '').trim(), ptCant = parseFloat(document.getElementById('ped-pt-cant')?.value) || 0;
+  const dGen = depLeerDestino('ped-destino') || '';
+  const subs = await pedRevisarDestinos(base, items, dGen);
+  if (!subs) return;
+  const r = await pedCrearSubOPs(subs, { base, fecha_op, items, pt: { producto: ptProd, cantidad: ptCant } });
+  closeM('ped-nueva-modal');
+  notify(`✓ ${r.ok} sub-OP creada${r.ok !== 1 ? 's' : ''}` + (r.fail ? ` · ${r.fail} con error` : '') + (r.msgs.length ? ' · ' + r.msgs.join(' · ') : ''), r.fail > 0);
+}
+// Importación de Excel de OP (reemplaza a la versión anterior, que quedó como pedProcesarImportLegacy)
+async function pedProcesarImport() {
+  if (!pedImportParsed || !pedImportParsed.length) return;
+  const dGen = depLeerDestino('ped-import-destino') || '';
+  const btn = document.getElementById('ped-import-btn'); btn.disabled = true; btn.textContent = 'Revisando...';
+  let cargadas = 0, fallas = 0; const yaEstaban = [], canceladas = [], msgs = [];
+  for (const op of pedImportParsed) {
+    const e = pedEstadoNumero(op);
+    if (e.tipo === 'cargada') { yaEstaban.push(op.n_op); continue; }
+    let base = op.n_op;
+    if (e.tipo === 'repetido') {
+      const ok = confirm(`Ya existe una OP con el N° ${op.n_op} pero con OTROS ítems (Flexxus repitió el número).\n\nAceptar → revisar como OP nueva "${e.sufijo}".\nCancelar → no cargar esta OP.`);
+      if (!ok) { canceladas.push(op.n_op); continue; }
+      base = e.sufijo;
+    }
+    const subs = await pedRevisarDestinos(base, op.items, dGen);
+    if (!subs) { canceladas.push(op.n_op); continue; }
+    const r = await pedCrearSubOPs(subs, { base, fecha_op: op.fecha_op, items: op.items, producto_fabricar: op.producto_fabricar || '',
+      pt: { producto: op.pt_producto || '', cantidad: op.pt_cantidad || 0, codigo: op.pt_codigo || '' } });
+    cargadas += r.ok; fallas += r.fail; msgs.push(...r.msgs);
+  }
+  btn.textContent = 'Importar'; btn.disabled = false;
+  closeM('ped-import-modal'); pedPintarKanban();
+  notify(`✓ ${cargadas} sub-OP cargada${cargadas !== 1 ? 's' : ''}` + (yaEstaban.length ? ` · ya estaban: ${yaEstaban.join(', ')}` : '') +
+    (canceladas.length ? ` · canceladas: ${canceladas.join(', ')}` : '') + (fallas ? ` · ${fallas} con error` : ''), fallas > 0);
+}
+
 let pedImportParsed = null;
 function pedAbrirImport() {
   pedImportParsed = null;
@@ -10057,7 +10218,7 @@ function pedLeerExcel(file) {
 const pedFirmaItems = it => (it || []).map(i => `${String(i.codigo).trim()}:${+i.cantidad || 0}`).sort().join('|');
 function pedMismoNumero(n_op) {
   const base = String(n_op || '').trim();
-  return pedidos.filter(p => p.n_op === base || String(p.n_op || '').startsWith(base + '/'));
+  return pedidos.filter(p => p.n_op === base || p.op_base === base || String(p.n_op || '').startsWith(base + '/') || String(p.n_op || '').startsWith(base + '-'));
 }
 function pedEstadoNumero(op) {
   const mismos = pedMismoNumero(op.n_op);
@@ -10082,7 +10243,7 @@ function pedValidarImportPreview() {
   if (prev && html) prev.insertAdjacentHTML('beforeend', html);
   if (btn && cargadas.length === pedImportParsed.length) btn.disabled = true;
 }
-async function pedProcesarImport() {
+async function pedProcesarImportLegacy() {
   if (!pedImportParsed || !pedImportParsed.length) return;
   const destino = depLeerDestino('ped-import-destino');
   if (destino === '') { notify('Elegí el destino del archivo OP (' + DEPOSITOS.map(d => d.codigo).join(' o ') + ')', true); document.getElementById('ped-import-destino')?.focus(); return; }
