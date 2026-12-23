@@ -2014,7 +2014,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-23a';
+const BUILD = '2026-12-23b';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -10439,7 +10439,7 @@ function pedGenerarRuta() {
     }
     for (const pf of posFEFO) {
       lineas.push({ codigo:c.codigo, producto:c.producto, ops:[...c.ops], pos:pf.pos, venc:pf.venc, lote:pf.lote || '',
-        cant:pf.cantidad, total:c.total, orden:pedOrdenPos(pf.pos), falta:false });
+        cant:pf.cantidad, total:c.total, orden:pedOrdenPos(pf.pos), falta:false, reserva:!!pf.reserva });
       restante = +(restante - pf.cantidad).toFixed(3);
     }
     // Si tras recorrer todas las posiciones aún falta, agregar una parada de faltante.
@@ -10457,7 +10457,8 @@ function pedGenerarRuta() {
   });
   lineas.sort((a,b) => {
     if (a.codigo !== b.codigo) return primeraOrdenDe[a.codigo] - primeraOrdenDe[b.codigo]; // agrupar productos por su 1ra parada
-    // Mismo producto: FEFO primero, cercanía de desempate.
+    // Mismo producto: piso antes que reserva (A3); después FEFO primero, cercanía de desempate.
+    if (!!a.reserva !== !!b.reserva) return a.reserva ? 1 : -1;
     if (a.venc && b.venc) { if (a.venc !== b.venc) return a.venc < b.venc ? -1 : 1; }
     else if (a.venc) return -1;
     else if (b.venc) return 1;
@@ -10481,7 +10482,7 @@ function pedGenerarRuta() {
         const vTxt = l.venc ? String(l.venc).split('-').reverse().join('/') : '—';
         const posCell = l.falta
           ? `<span style="color:var(--red)">FALTA STOCK</span>`
-          : `<span class="rack-tag">${l.pos}</span>`;
+          : `<span class="rack-tag">${l.pos}</span>${l.reserva ? ' <span style="font-size:10px;color:var(--yellow);font-weight:700">viene de reserva</span>' : ''}`;
         return `<tr>
           <td style="padding:6px 8px;color:var(--text2)">${idx+1}</td>
           <td style="padding:6px 8px">${posCell}</td>
@@ -10675,10 +10676,14 @@ function pedLotesFEFO(codigo, reservas) {
 function pedAsignarFEFO(codigo, cantidad, reservas) {
   let restante = +cantidad || 0;
   const tomas = [];
-  for (const g of pedLotesFEFO(codigo, reservas)) {
+  // A3: primero el piso (nivel 1), en FEFO; la reserva (nivel 2+) sólo se usa si el piso no alcanza.
+  const todos = pedLotesFEFO(codigo, reservas);
+  const esPiso = g => { const p = (typeof lomParsePos === 'function') ? lomParsePos(g.pos) : null; return !!(p && p.nivel === 1); };
+  const orden = [...todos.filter(esPiso), ...todos.filter(g => !esPiso(g))];
+  for (const g of orden) {
     if (restante <= 0.001) break;
     const toma = +Math.min(g.cantidad, restante).toFixed(3);
-    tomas.push({ pos: g.pos, lote: g.lote, venc: g.venc, cantidad: toma });
+    tomas.push({ pos: g.pos, lote: g.lote, venc: g.venc, cantidad: toma, reserva: !esPiso(g) });
     const k = `${codigo}|${g.pos}|${pedNormLote(g.lote)}`;
     reservas[k] = +((reservas[k] || 0) + toma).toFixed(3);
     restante = +(restante - toma).toFixed(3);
