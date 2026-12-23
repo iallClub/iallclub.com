@@ -908,7 +908,8 @@
   /* Solo lectura CON permiso de cargar OP nuevas (modulo_permisos.acciones: op_nueva) */
   body.solo-lectura.ro-op-nueva [onclick*="pedAbrirNueva("],
   body.solo-lectura.ro-op-nueva [onclick*="pedAbrirImport("],
-  body.solo-lectura.ro-op-nueva [onclick*="pedControlOK("] { display: inline-block !important; }
+  body.solo-lectura.ro-op-nueva [onclick*="pedControlOK("],
+  body.solo-lectura.ro-op-nueva [onclick*="pedEliminar("] { display: inline-block !important; }
   /* Ingreso por pallets (Lomoro): lote, vencimiento y ubicación se cargan pallet por pallet */
   #modal.pallet-mode #m-lote-manual-wrap, #modal.pallet-mode #m-ubi-wrap { display: none !important; }
   #m-pallet-wrap { display: none; }
@@ -1928,7 +1929,7 @@ function iallTokenSesion() {
   } catch (e) { return null; }
 }
 async function supabase(path, method='GET', body=null) {
-  const _permitidoRO = (typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP) && ((method === 'POST' && /^pedidos_deposito(\?|$)/.test(path)) || window._roCierreEnCurso === true);
+  const _permitidoRO = (typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP) && ((method === 'POST' && /^pedidos_deposito(\?|$)/.test(path)) || window._roCierreEnCurso === true || (window._roOpEnCurso === true && (method === 'PATCH' || method === 'DELETE') && /^pedidos_deposito\?id=eq\./.test(path)));
   if (method !== 'GET' && typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA && !_permitidoRO) {
     soloLecturaAviso();
     throw new Error('Solo consulta: este usuario no puede modificar datos');
@@ -2013,7 +2014,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-22a';
+const BUILD = '2026-12-23a';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -10030,7 +10031,7 @@ async function pedCrearSubOPs(subs, meta) {
     if (pt.producto) { p.pt_producto = pt.producto; p.producto_fabricar = meta.producto_fabricar || (pt.producto + (pt.cantidad ? ' ×' + pt.cantidad : '')); }
     if (pt.cantidad > 0) p.pt_cantidad = pt.cantidad;
     if (pt.codigo) p.pt_codigo = pt.codigo;
-    if (dpoEsProd(s.destino)) { try { const libre = await dpoLibre(dpoDep(s.destino)); dpoAsignar(p, libre); const r = dpoResumen(p); if (r) res.msgs.push(`${s.n_op}: ${r}`); } catch (e) { console.warn('[DP primero]', e); } }
+    if (dpoEsProd(s.destino)) { try { const libre = await dpoLibre(dpoDep(s.destino)); dpoAsignar(p, libre, s.items); const r = dpoResumen(p); if (r) res.msgs.push(`${s.n_op}: ${r}`); } catch (e) { console.warn('[DP primero]', e); } }
     pedidos.unshift(p);
     if (await pedGuardar(p)) res.ok++; else res.fail++;
   }
@@ -10287,7 +10288,8 @@ function pedVerDetalle(id) {
   const fabricarInfo = p.producto_fabricar
     ? `<div style="font-size:12px;color:var(--text2);margin-bottom:10px;padding:8px 10px;background:var(--bg3);border-radius:8px">🏭 Preparación para fabricar: <b style="color:var(--text)">${p.producto_fabricar}</b></div>`
     : '';
-  const rows = p.items.map(i => {
+  const a2Col = a2Editable(p) && a2PuedeEditar() && depRequiereDestino();
+  const rows = (a2EsSub(p) ? a2Lista(p, a2Propios(p)) : p.items).map(i => {
     const disp = stock[i.codigo] ? (+stock[i.codigo].cantidad||0) : 0;
     const falta = disp < i.cantidad;
     return `<tr>
@@ -10295,11 +10297,12 @@ function pedVerDetalle(id) {
       <td style="padding:6px 8px">${i.producto}</td>
       <td style="padding:6px 8px;text-align:right;font-weight:700">${trunc2(i.cantidad)}</td>
       <td style="padding:6px 8px;text-align:right;color:${falta?'var(--red)':'var(--text2)'}">${trunc2(disp)}${falta?' ⚠':''}</td>
+      ${a2Col ? `<td style="padding:6px 8px"><select onchange="pedMoverItemDestino('${p.id}','${dpiEsc(i.codigo)}',this.value)" style="padding:4px 6px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;color:var(--text)">${['DP','DC'].filter(c => dpoDep(c)).map(c => `<option value="${c}"${c === p.destino ? ' selected' : ''}>${c} · ${dpiEsc(depNombre(c) || c)}</option>`).join('')}</select></td>` : ''}
     </tr>`;
   }).join('');
   const stg = (p.staging && p.staging.length)
     ? `<div style="margin-top:12px;font-size:12px"><b>En staging (preparado, sin descontar):</b><br>${p.staging.map(s=>`${s.producto} ×${trunc2(s.cantidad)} @ ${s.pos||'—'}${s.lote?' · '+s.lote:''}`).join('<br>')}</div>` : '';
-  const _puedeDest = p.estado !== 'finalizado' && !(typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA) && depRequiereDestino();
+  const _puedeDest = p.estado !== 'finalizado' && !(typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA) && depRequiereDestino() && !a2EsSub(p);
   const destinoInfo = !DEPOSITOS.length ? '' : `<div style="font-size:12px;color:var(--text2);margin-bottom:10px;padding:8px 10px;background:var(--bg3);border-radius:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       🏬 Destino:
       ${_puedeDest
@@ -10317,11 +10320,11 @@ function pedVerDetalle(id) {
     <table style="width:100%;border-collapse:collapse;font-size:13px">
       <thead><tr style="color:var(--text2);font-size:11px;text-align:left;border-bottom:1px solid var(--border)">
         <th style="padding:6px 8px">CÓDIGO</th><th style="padding:6px 8px">PRODUCTO</th>
-        <th style="padding:6px 8px;text-align:right">SOLICITADO</th><th style="padding:6px 8px;text-align:right">DISPONIBLE</th>
+        <th style="padding:6px 8px;text-align:right">SOLICITADO</th><th style="padding:6px 8px;text-align:right">DISPONIBLE</th>${a2Col ? '<th style="padding:6px 8px">DESTINO</th>' : ''}
       </tr></thead><tbody>${rows}</tbody></table>
     ${stg}
     <div style="display:flex;gap:10px;margin-top:16px">
-      ${p.estado!=='finalizado' ? `<button class="btn btn-danger" onclick="pedEliminar('${p.id}')">Eliminar OP</button>` : ''}
+      ${(p.estado!=='finalizado' && (!SOLO_LECTURA || (RO_PERMITE_OP && p.estado==='pendiente'))) ? `<button class="btn btn-danger" onclick="pedEliminar('${p.id}')">Eliminar OP</button>` : ''}
       ${p.estado==='finalizado' ? `<button class="btn btn-cyan" onclick="pedReimprimirComprobante('${p.id}')">📄 Imprimir comprobante</button>` : ''}
       <button class="btn btn-ghost" style="margin-left:auto" onclick="closeM('ped-detalle-modal')">Cerrar</button>
     </div>`;
@@ -16237,8 +16240,8 @@ async function dpoLibre(dep, excluirId) {
   return libre;
 }
 // Toma de `libre` (y lo descuenta, para que varias OP seguidas no usen lo mismo).
-function dpoAsignar(p, libre) {
-  const orig = (Array.isArray(p.items_orig) && p.items_orig.length ? p.items_orig : p.items).map(i => ({ ...i }));
+function dpoAsignar(p, libre, base) {
+  const orig = (Array.isArray(base) && base.length ? base : (Array.isArray(p.items_orig) && p.items_orig.length ? p.items_orig : p.items)).map(i => ({ ...i }));
   const asig = [], items = [];
   orig.forEach(i => {
     let falta = +i.cantidad || 0;
@@ -16251,7 +16254,8 @@ function dpoAsignar(p, libre) {
     }
     if (falta > 0.0005) items.push({ ...i, cantidad: falta });
   });
-  p.items_orig = orig; p.dp_asignado = asig; p.items = items;
+  if (!base) p.items_orig = orig;   // con base (sub-OP) se conserva la OP completa para la firma de duplicados
+  p.dp_asignado = asig; p.items = items;
   if (!items.length && orig.length) {   // todo cubierto con el DP: no hay nada que preparar en depósito
     p.estado = 'mp'; p.cerrado_at = new Date().toISOString(); p.consumo = [];
     p.cerrado_por = p.preparado_por = `Cubierta con stock de ${p.destino}`;
@@ -17650,6 +17654,77 @@ pedEliminar = async function (id) {
   if (n && n.estado === 'pendiente') {
     try { await tpPatchNota(n, { estado:'revisar', op_id:null, obs:[n.obs, 'OP eliminada en depósito'].filter(Boolean).join(' · ') }); notify(`${n.numero} volvió a “A revisar” en Mercadería de terceros`); } catch(e) {}
   }
+};
+// ── A2: destino por ítem dentro de una OP ya dividida (sub-OP -DP / -DC) ──
+// Cambiar el destino de un ítem = pasarlo a la sub-OP del otro depósito (se crea si no existe).
+// Así cada sub-OP descuenta siempre de su propio depósito.
+const a2EsSub = p => !!(p && p.op_base);
+const a2Editable = p => !!(p && a2EsSub(p) && p.estado === 'pendiente' && !(p.staging && p.staging.length) && !p.preparado_at);
+const a2PuedeEditar = () => !(typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA) || !!(typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP);
+const a2Propios = p => { const s = new Set(); (p.items || []).forEach(i => s.add(i.codigo)); (p.dp_asignado || []).forEach(a => s.add(a.codigo)); return [...s]; };
+const a2Lista = (src, codigos) => codigos.map(c => {
+  const o = (src.items_orig || []).find(i => i.codigo === c) || (src.items || []).find(i => i.codigo === c);
+  return { codigo: c, producto: o ? (o.producto || '') : '', cantidad: o ? (+o.cantidad || 0) : 0 };
+});
+async function a2Recalcular(p, lista) {
+  p.items = lista.map(i => ({ ...i }));
+  p.dp_asignado = null;
+  if (dpoEsProd(p.destino)) {
+    try { dpoAsignar(p, await dpoLibre(dpoDep(p.destino), p.id), lista); }
+    catch (e) { console.warn('[A2 DP]', e); }
+  }
+}
+const a2Patch = p => {
+  const o = { items: JSON.stringify(p.items), dp_asignado: p.dp_asignado ? JSON.stringify(p.dp_asignado) : null, items_orig: JSON.stringify(p.items_orig || []) };
+  if (p.estado === 'mp') Object.assign(o, { estado: 'mp', cerrado_at: p.cerrado_at, cerrado_por: p.cerrado_por, preparado_por: p.preparado_por, consumo: '[]' });
+  return o;
+};
+async function pedMoverItemDestino(id, codigo, nuevoDest) {
+  const A = pedidos.find(x => String(x.id) === String(id));
+  const cod = String(codigo);
+  if (!a2Editable(A) || !a2PuedeEditar() || !['DP', 'DC'].includes(nuevoDest) || !dpoDep(nuevoDest)) {
+    notify('Esta OP ya no se puede cambiar', true); if (A) pedVerDetalle(A.id); return;
+  }
+  if (A.destino === nuevoDest) return;
+  const nombreB = `${A.op_base}-${nuevoDest}`;
+  const B = pedidos.find(x => x.op_base === A.op_base && x.n_op === nombreB);
+  if (B && !a2Editable(B)) { notify(`La sub-OP ${nombreB} ya está en proceso: no se puede mover ahí`, true); pedVerDetalle(A.id); return; }
+  const item = a2Lista(A, [cod])[0];
+  if (!confirm(`¿Pasar ${item.producto || cod} (${trunc2(item.cantidad)}) de ${A.destino} a ${nuevoDest}?\n\nSe mueve a la sub-OP ${nombreB}.`)) { pedVerDetalle(A.id); return; }
+  window._roOpEnCurso = true;
+  try {
+    const restoA = a2Propios(A).filter(c => c !== cod);
+    // Primero se suma en el otro depósito y después se saca del actual (ante un error queda duplicado, nunca perdido)
+    if (B) {
+      await a2Recalcular(B, a2Lista(A, [...new Set([...a2Propios(B), cod])]));
+      await pedGuardar(B, a2Patch(B));
+    } else {
+      await pedCrearSubOPs([{ n_op: nombreB, destino: nuevoDest, items: a2Lista(A, [cod]) }],
+        { base: A.op_base, items: A.items_orig || [], fecha_op: A.fecha_op, pt: { producto: A.pt_producto, cantidad: A.pt_cantidad, codigo: A.pt_codigo }, producto_fabricar: A.producto_fabricar });
+    }
+    if (restoA.length) {
+      await a2Recalcular(A, a2Lista(A, restoA));
+      await pedGuardar(A, a2Patch(A));
+    } else {
+      if (!pedEsTmp(A)) await supabase(`pedidos_deposito?id=eq.${A.id}`, 'DELETE');
+      pedidos = pedidos.filter(x => String(x.id) !== String(A.id));
+    }
+    localStorage.setItem(PED_KEY(), JSON.stringify(pedidos));
+    notify(`✓ ${item.producto || cod} pasó a ${nombreB}`);
+  } catch (e) {
+    console.error(e); notify('⚠ No se pudo mover el ítem: ' + String((e && e.message) || e).slice(0, 200), true);
+  } finally { window._roOpEnCurso = false; }
+  pedPintarKanban();
+  if (pedidos.some(x => String(x.id) === String(A.id))) pedVerDetalle(A.id); else closeM('ped-detalle-modal');
+}
+// A2: Franco y Enzo sólo pueden eliminar OP pendientes (con la confirmación de siempre)
+const _a2ElimOrig = pedEliminar;
+pedEliminar = async function (id) {
+  if (!(typeof SOLO_LECTURA !== 'undefined' && SOLO_LECTURA)) return _a2ElimOrig(id);
+  const p = pedidos.find(x => String(x.id) === String(id));
+  if (!(typeof RO_PERMITE_OP !== 'undefined' && RO_PERMITE_OP) || !p || p.estado !== 'pendiente') { notify('Solo se pueden eliminar OP pendientes', true); return; }
+  window._roOpEnCurso = true;
+  try { return await _a2ElimOrig(id); } finally { window._roOpEnCurso = false; }
 };
 // Preparar pedidos: las OP DCL no van a staging → directo a la Zona de Salida.
 const _tpStgOrig = pedConfirmarStaging;
