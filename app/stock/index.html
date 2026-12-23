@@ -2014,7 +2014,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-23c';
+const BUILD = '2026-12-23d';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -11424,6 +11424,22 @@ function confirmarPesoExcedido(pos, codigo, cantidad, idx) {
 // Ahora una sola pasada por las posiciones; resultado idéntico. Memo de 5 s para el contador.
 let _reaproMemo = null;
 function reaproInvalidar() { _reaproMemo = null; }
+// Fase B: si el pallet de reserva sugerido vence antes que el stock que queda en el piso (misma columna, nivel 1),
+// se sugiere intercambiar ambos pallets para que salga primero el que vence antes.
+function reaproSwapInfo(cod, sug) {
+  if (!sug || !sug.venc) return null;
+  const piso = String(sug.pos).toUpperCase().replace(/\.\d+$/, '.1');
+  if (piso === String(sug.pos).toUpperCase()) return null;
+  const idx = (typeof lomUbiPorPos === 'function') ? lomUbiPorPos() : {};
+  let cant = 0, vencP = null;
+  (idx[piso] || []).forEach(u => {
+    if (u.codigo !== cod || !(+u.cantidad > 0)) return;
+    cant += +u.cantidad || 0;
+    const v = u.fecha_vencimiento || null; if (v && (vencP === null || v < vencP)) vencP = v;
+  });
+  if (!(cant > 0) || !vencP || !(String(sug.venc) < String(vencP))) return null;
+  return { piso, vencPiso: vencP };
+}
 function reaproCalcular(forzar) {
   if (!forzar && _reaproMemo && (Date.now() - _reaproMemo.t) < 5000) return _reaproMemo.r;
   const idx = (typeof lomUbiPorPos === 'function') ? lomUbiPorPos() : {};
@@ -11470,7 +11486,7 @@ function reaproCalcular(forzar) {
       producto: (it && it.producto) || (reserva[0] && reserva[0].producto) || cod,
       esENV: (typeof tipoProductoDe === 'function') && tipoProductoDe(cod) === 'ENV',
       picking, reservaTotal, reserva, estado, quiebre: q,
-      sugerido: reserva[0] || null
+      sugerido: reserva[0] ? Object.assign({}, reserva[0], { swap: reaproSwapInfo(cod, reserva[0]) }) : null
     });
   });
   out.sort((x, y) => {
@@ -11979,6 +11995,7 @@ function renderReaprovisionamiento() {
         <span style="font-size:11px"><span style="color:var(--text2)">cantidad</span> <b>${trunc2(sug.cantidad)} ${unidad(r.codigo)}</b></span>
         <span style="font-size:11px"><span style="color:var(--text2)">vence</span> <b>${vTxt}</b></span>
         <span style="font-size:10px;font-weight:700;color:${critCol};margin-left:auto">${critTxt}</span>
+        ${sug.swap ? `<div style="width:100%;font-size:11px;color:var(--yellow)">⇄ Conviene intercambiarlos: el pallet de reserva ${sug.pos} vence ${String(sug.venc).split('-').reverse().join('/')} y el del piso ${sug.swap.piso} vence ${String(sug.swap.vencPiso).split('-').reverse().join('/')}. Intercambiá ambas posiciones desde el mapa.</div>` : ''}
       </div>` : '';
     const otras = (r.reserva.length > 1) ? `
       <div style="font-size:10px;color:var(--text2);margin-top:8px">Otros pallets en reserva (mismo orden FEFO): ${r.reserva.slice(1).map(p => `<button class="rack-tag rack-tag-btn" style="font-size:10px;padding:1px 7px;margin:0 2px" onclick="lomIrAPosicion('${p.pos}')">\ud83d\udccd ${p.pos} (${trunc2(p.cantidad)})</button>`).join('')}</div>` : '';
@@ -12713,8 +12730,8 @@ function ocFechaISO(s){ s=String(s||'').trim(); const m=/(\d{1,2})[\/\-](\d{1,2}
 
 async function ocProcesarImport() {
   if (!ocImportParsed) return;
-  const dup = ordenesCompra.find(o => o.n_oc === ocImportParsed.n_oc && o.estado !== 'recibida');
-  if (dup) { notify('Ya existe una OC ' + ocImportParsed.n_oc + ' sin recibir', true); return; }
+  const dup = ordenesCompra.find(o => String(o.n_oc || '').trim() === String(ocImportParsed.n_oc || '').trim());
+  if (dup) { notify(`⛔ La OC ${ocImportParsed.n_oc} ya está cargada (estado: ${dup.estado}). No se puede cargar dos veces.`, true); return; }
   const o = { id:'tmp-'+Date.now(), ...ocImportParsed, estado:'pendiente', recepcion:[] };
   ordenesCompra.unshift(o);
   await ocGuardar(o);
