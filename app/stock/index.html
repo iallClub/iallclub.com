@@ -2014,7 +2014,7 @@ function aplicarSoloLectura() {
 }
 // Sello de versión: sirve para verificar que TODOS los dispositivos corren el mismo build.
 // Comparar en la esquina del header o en consola (F12): mismo valor = misma versión.
-const BUILD = '2026-12-23b';
+const BUILD = '2026-12-23c';
 // Depósitos internos (2026-11-09): se cargan más abajo (depCargar). Declaradas acá para que estén desde el arranque.
 var DEPOSITOS = [], DEP_VISTA = null;
 // #1 — Responsable EXACTO por usuario de plataforma.
@@ -9739,7 +9739,7 @@ function pedNormalizar(r) {
     items:parse(r.items), staging, created_at:r.created_at, destino: r.destino || null, op_base: r.op_base || null,
     preparado_por: r.preparado_por || null, preparado_at: r.preparado_at || null,
     cerrado_por: r.cerrado_por || null, cerrado_at: r.cerrado_at || null,
-    dur_staging: r.dur_staging || null, consumo: parse(r.consumo),
+    dur_staging: r.dur_staging || null, consumo: parse(r.consumo), no_cubierto: parse(r.no_cubierto),
     dp_asignado: r.dp_asignado == null ? null : parse(r.dp_asignado), items_orig: r.items_orig == null ? null : parse(r.items_orig),
     pt_codigo: r.pt_codigo || null, pt_producto: r.pt_producto || null, pt_cantidad: r.pt_cantidad == null ? null : +r.pt_cantidad,
     producto_fabricar: r.pt_producto ? `${r.pt_codigo ? r.pt_codigo + ' · ' : ''}${r.pt_producto}${r.pt_cantidad ? ' ×' + (+r.pt_cantidad) : ''}` : undefined,
@@ -12156,9 +12156,12 @@ async function pedCerrarOP(id, opts) {
       }
       // Si sigue faltando, del total del artículo (registrando el lote que informó el depósito)
       if (rest > 0.001 && stock[sx.codigo]) {
+        const baja1 = Math.min(rest, Math.max(0, +stock[sx.codigo].cantidad || 0));   // nunca más de lo que hay en DG
         try {
-          await flxDescontarUbi({ _fromStock:true, posicion:'SIN UBICAR', codigo:sx.codigo }, rest, { codigo:sx.codigo, producto:sx.producto, lote: sx.lote || '', obs:`Consumo ${p.n_op} (lote ${sx.lote || 's/l'} no ubicado)` });
-          consumo.push({ codigo: sx.codigo, producto: sx.producto, pos: 'SIN UBICAR', lote: sx.lote || '', venc: sx.venc || null, cantidad: rest });
+          if (baja1 > 0.001) {
+            await flxDescontarUbi({ _fromStock:true, posicion:'SIN UBICAR', codigo:sx.codigo }, baja1, { codigo:sx.codigo, producto:sx.producto, lote: sx.lote || '', obs:`Consumo ${p.n_op} (lote ${sx.lote || 's/l'} no ubicado)` });
+            consumo.push({ codigo: sx.codigo, producto: sx.producto, pos: 'SIN UBICAR', lote: sx.lote || '', venc: sx.venc || null, cantidad: baja1 });
+          }
         } catch(e){}
       }
     }
@@ -12180,13 +12183,24 @@ async function pedCerrarOP(id, opts) {
       }
     }
     if (restante > 0.001 && stock[it.codigo]) {
-      // lo que no estaba ubicado, del total
+      // lo que no estaba ubicado, del total (nunca más de lo que hay en DG)
+      const baja2 = Math.min(restante, Math.max(0, +stock[it.codigo].cantidad || 0));
       try {
-        await flxDescontarUbi({ _fromStock:true, posicion:'SIN UBICAR', codigo:it.codigo }, restante, { codigo:it.codigo, producto:it.producto, obs:`Consumo ${p.n_op} (sin ubicar)` });
-        consumo.push({ codigo: it.codigo, producto: it.producto, pos: 'SIN UBICAR', lote: '', venc: null, cantidad: restante });
+        if (baja2 > 0.001) {
+          await flxDescontarUbi({ _fromStock:true, posicion:'SIN UBICAR', codigo:it.codigo }, baja2, { codigo:it.codigo, producto:it.producto, obs:`Consumo ${p.n_op} (sin ubicar)` });
+          consumo.push({ codigo: it.codigo, producto: it.producto, pos: 'SIN UBICAR', lote: '', venc: null, cantidad: baja2 });
+        }
       } catch(e){}
     }
   }
+  // Lo pedido que no se pudo descontar (falta de stock en DG o retenido en picking) queda registrado en la OP
+  const noCub = (p.items || []).map(i => {
+    const enviado = consumo.filter(c => c.codigo === i.codigo).reduce((s, c) => s + (+c.cantidad || 0), 0);
+    const pedido = +i.cantidad || 0;
+    const faltante = +(pedido - enviado).toFixed(3);
+    return faltante > 0.001 ? { codigo: i.codigo, producto: i.producto || '', pedido, enviado: +enviado.toFixed(3), faltante, motivo: 'falta de stock en DG al cerrar' } : null;
+  }).filter(Boolean);
+  p.no_cubierto = noCub;
   // Tiempo que la OP estuvo en staging (antes de vaciarlo). Se usa en el comprobante y el aviso.
   const durStaging = (typeof pedDuracionStaging === 'function')
     ? pedDuracionStaging(p.ts_staging || (p.staging && p.staging[0] && p.staging[0].ts_staging))
@@ -12203,6 +12217,7 @@ async function pedCerrarOP(id, opts) {
   if (durStaging) patchCierre.dur_staging = durStaging;
   if (p.destino) patchCierre.destino = p.destino;
   if (p.dp_pos) patchCierre.dp_pos = p.dp_pos;
+  if (noCub.length) patchCierre.no_cubierto = JSON.stringify(noCub);   // requiere columna no_cubierto (SQL)
   const okNube = await pedGuardar(p, patchCierre);
   saveLocal && saveLocal(); renderStock && renderStock();
   pedPintarKanban();
@@ -12210,6 +12225,13 @@ async function pedCerrarOP(id, opts) {
   if (okNube && p.estado === 'mp') notify(`✓ ${p.n_op} controlada. Stock descontado en DG y en Mercadería en Producción.`);
   else if (okNube) notify(`✓ ${p.n_op} cerrada. Stock descontado.${p.destino ? ' Pasó a ' + depNombre(p.destino) + '.' : ''}${durStaging ? ' Estuvo ' + durStaging + ' en staging.' : ''}`);
   try { if (DEP_VISTA) dpiRecargar('stkDep'); } catch(_){}
+  if (noCub.length) notify(`⚠ ${p.n_op}: no cubierto por falta de stock en DG: ${noCub.map(n => n.codigo + ' (faltan ' + trunc2(n.faltante) + ')').join(', ')}. Queda en el histórico de la OP.`, true);
+  // Aviso de reaprovisionamiento: productos consumidos que quedaron en 0 en picking
+  try {
+    reaproInvalidar();
+    const agot = reaproCalcular(true).filter(r => r.estado === 'agotado' && consumo.some(c => c.codigo === r.codigo && c.pos !== 'SIN UBICAR'));
+    if (agot.length) notify('⚠ Reaprovisionamiento: ' + agot.map(r => r.producto).join(', ') + ' quedó en 0 en picking');
+  } catch (_) {}
   // Comprobante de preparación/control (detalle + firmas). Se genera con los datos de la OP ya cerrada.
   if (p.estado !== 'mp') { try { pedGenerarRemitoPDF(p); } catch(e) { console.error(e); } }
 }
@@ -14175,7 +14197,7 @@ function renderOPHist() {
   if (!cont) return;
   const q = (document.getElementById('ophist-search')?.value || '').toLowerCase().trim();
 
-  let lista = pedidos.filter(p => p.estado === 'finalizado');
+  let lista = pedidos.filter(p => p.estado === 'finalizado' || p.estado === 'mp');
   if (q) lista = lista.filter(p =>
     (p.n_op||'').toLowerCase().includes(q) ||
     (p.producto_fabricar||'').toLowerCase().includes(q) ||
@@ -14200,7 +14222,7 @@ function renderOPHist() {
     return `<div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:12px">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span style="font-family:var(--font-mono);font-weight:700;color:var(--cyan)">${p.n_op}</span>
-        <span class="ped-chip" style="background:rgba(16,185,129,.15);color:var(--green)">finalizada</span>${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}
+        ${p.estado === 'mp' ? '<span class="ped-chip" style="background:rgba(59,130,246,.15);color:#3b82f6">controlada → MP</span>' : '<span class="ped-chip" style="background:rgba(16,185,129,.15);color:var(--green)">finalizada</span>'}${(typeof depChipHTML === 'function' ? depChipHTML(p) : '')}
         <span style="font-size:12px;color:var(--text2)">${fecha} · ${nItems} ítem(s) · ${trunc2(totalU)} u${dur ? ' · ⏱ '+dur+' en staging' : ''}</span>
       </div>
       ${fabricar}
@@ -14209,6 +14231,7 @@ function renderOPHist() {
           <th style="padding:4px 8px">CÓDIGO</th><th style="padding:4px 8px">PRODUCTO</th>
           <th style="padding:4px 8px;text-align:right">CANTIDAD</th></tr></thead>
         <tbody>${filas}</tbody></table>
+      ${(p.no_cubierto || []).length ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(234,179,8,.08);border:1px solid rgba(234,179,8,.3);border-radius:8px;font-size:12px"><b style="color:var(--yellow)">No cubierto al cerrar:</b>${p.no_cubierto.map(n => `<div>${dpiEsc(n.codigo)} · ${dpiEsc(n.producto || '')}: pedido ${trunc2(n.pedido)}, enviado ${trunc2(n.enviado)}, faltaron <b>${trunc2(n.faltante)}</b> (${dpiEsc(n.motivo || '')})</div>`).join('')}</div>` : ''}
       <button class="btn btn-cyan" style="font-size:12px;padding:4px 12px;margin-top:8px" onclick="pedReimprimirComprobante('${p.id}')">📄 Imprimir comprobante</button>
     </div>`;
   }).join('');
