@@ -190,7 +190,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-12-21b';
+const BUILD = '2026-12-24a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -705,6 +705,7 @@ function formDatos(p, bloqCodigo) {
 }
 const normBusq = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 function opsAsignarHTML(p) {
+  if (!ED) return '';
   const lista = ED.opsLista || [];
   const sel = new Set(p.operarios_asignados || []);
   if (!ED.opsOk) return `<div class="fg"><label>Quién completa esta planilla</label><div class="hint">No se pudo cargar la lista de operarios. Recargá el editor para verla.</div></div>`;
