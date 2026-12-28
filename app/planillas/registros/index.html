@@ -81,7 +81,7 @@ table.list{width:100%;border-collapse:collapse;background:var(--card);border:1px
    (armado con el esquema de la versión con la que se completó) y exporta a Excel.
    Los registros no se editan nunca. La anulación por responsable queda para una etapa siguiente.
    ============================================================ */
-const BUILD = '2026-11-10a';
+const BUILD = '2026-12-28a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const qs = new URLSearchParams(location.search);
@@ -198,7 +198,7 @@ function resumenDe(r) {
   const esq = (VERS[r.version_id] || {}).esquema || { campos: [] }, d = r.datos || {};
   const vals = [];
   (esq.campos || []).forEach(c => {
-    if (vals.length >= 4 || ['seccion', 'tabla', 'grilla'].includes(c.tipo)) return;
+    if (vals.length >= 4 || ['seccion', 'tabla', 'grilla', 'materiales'].includes(c.tipo)) return;
     const v = d[c.id];
     if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return;
     vals.push(valorTxt(c, v, d));
@@ -238,6 +238,18 @@ function valorTxt(c, v, d) {
     default: return typeof v === 'object' ? JSON.stringify(v) : String(v);
   }
 }
+const ORIGEN_MP = { manual: 'lote no listado', sin_lote: 'sin lote', no_usada: 'no se usó' };
+const cantMP = f => f.origen === 'no_usada' ? '—' : Number(f.cantidad || 0).toLocaleString('es-AR', { maximumFractionDigits: 3 }) + ' ' + (f.unidad || '');
+const obsMP = f => [ORIGEN_MP[f.origen], f.fefo === false ? 'no siguió FEFO' : '', f.destino ? 'tina ' + f.destino : ''].filter(Boolean).join(' · ');
+async function verCargas(id) {     // códigos de carga y avisos del descuento de stock
+  try {
+    const [cs, es] = await Promise.all([q(sb.from('planillas_cargas').select('codigo,tina,sabor,kg').eq('registro_id', id).order('id')),
+      q(sb.from('planillas_proceso_errores').select('error').eq('registro_id', id).eq('resuelto', false))]);
+    const el = $('#d-cargas'); if (!el) return;
+    el.innerHTML = (es.length ? `<div class="d-f"><div class="l">Aviso</div><div class="v al">No se pudo descontar el stock: ${esc(es[0].error)}</div></div>` : '')
+      + (cs.length ? `<div class="d-sec">Códigos de carga</div><table class="d-t"><tr><th>Código</th><th>Tina</th><th>Sabor</th><th>Kg</th></tr>${cs.map(x => `<tr><td><b>${esc(x.codigo)}</b></td><td>${esc(x.tina)}</td><td>${esc(x.sabor || '')}</td><td>${esc(x.kg ?? '')}</td></tr>`).join('')}</table>` : '');
+  } catch (e) { console.warn('cargas', e); }
+}
 function verRegistro(id) {
   const r = REGS.find(x => x.id === id); if (!r) return;
   const p = plDe(r.planilla_id), v = VERS[r.version_id] || {}, esq = v.esquema || { campos: [] }, d = r.datos || {};
@@ -257,6 +269,11 @@ function verRegistro(id) {
             return `<td${nc ? ' style="color:var(--bad);font-weight:600"' : ''}>${esc(valorTxt(col, x, f))}${nc && col.si_nc && f[col.si_nc.id] ? '<br><small>' + esc(f[col.si_nc.id]) + '</small>' : ''}</td>`;
           }).join('')}</tr>`).join('')}</table>` : '<div class="v">—</div>'}</div>`;
     }
+    if (c.tipo === 'materiales') {
+      const fs = Array.isArray(val) ? val : [];
+      return `<div class="d-f" style="grid-template-columns:1fr"><div class="l">${esc(c.etiqueta)}</div>${fs.length ? `<table class="d-t"><tr><th>Materia prima</th><th>Cantidad</th><th>Lote</th><th>Vence</th><th></th></tr>
+        ${fs.map(f => `<tr><td><b>${esc(f.ingrediente)}</b>${f.producto && f.producto !== f.ingrediente ? `<br><small>${esc(f.producto)}${f.marca ? ' · ' + esc(f.marca) : ''}</small>` : ''}</td><td>${esc(cantMP(f))}</td><td>${esc(f.lote || '—')}</td><td>${f.vencimiento ? esc(fmtF(f.vencimiento)) : '—'}</td><td><small>${esc(obsMP(f))}</small></td></tr>`).join('')}</table>` : '<div class="v">—</div>'}</div>`;
+    }
     if (c.tipo === 'grilla') {
       const g = val || {}, vs = g.valores || {}, ob = g.observaciones || {};
       return `<div class="d-f" style="grid-template-columns:1fr"><div class="l">${esc(c.etiqueta)} · <b style="color:var(--ink)">${g.porcentaje != null ? g.porcentaje + '% de cumplimiento' : '—'}</b> (${g.puntaje ?? 0} de ${g.maximo ?? 0} puntos)</div>
@@ -274,9 +291,11 @@ function verRegistro(id) {
     <div class="sub">${fmtDT(r.fecha_registro)} · ${esc(nombreOp(r))}${r.turno ? ' · ' + esc(r.turno) : ''} · versión ${esc(v.version ?? '?')}
       ${fueraDeTermino(r) ? ` · <span class="pill w">cargado fuera de término (el ${fmtDT(r.completado_at)})</span>` : ''}${anulado(r) ? ' · <span class="pill b">anulado</span>' : ''}</div>
     ${html}
+    <div id="d-cargas"></div>
     ${extra.length ? `<div class="d-sec">Otros datos</div>${extra.map(k => `<div class="d-f"><div class="l">${esc(k)}</div><div class="v">${esc(typeof d[k] === 'object' ? JSON.stringify(d[k]) : d[k])}</div></div>`).join('')}` : ''}
     ${firma}
     <div class="acts"><button class="btn" onclick="cerrarModal()">Cerrar</button></div></div></div>`;
+  if (esq.carga || (esq.campos || []).some(c => c.tipo === 'materiales')) verCargas(r.id);
 }
 function cerrarModal() { $('#modal').innerHTML = ''; }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarModal(); });
@@ -301,6 +320,7 @@ function exportarExcel() {
         const v = d[c.id];
         if (c.tipo === 'tabla') o[c.etiqueta] = (Array.isArray(v) ? v : []).filter(f => (c.columnas || []).some(col => f[col.id] != null && f[col.id] !== ''))
           .map(f => (f._fila ? f._fila + ': ' : '') + (c.columnas || []).map(col => `${col.etiqueta} ${valorTxt(col, f[col.id], f)}`).join(', ')).join(' | ');
+        else if (c.tipo === 'materiales') o[c.etiqueta] = (Array.isArray(v) ? v : []).map(f => `${f.ingrediente} ${cantMP(f)}${f.lote ? ' lote ' + f.lote : ''}${f.vencimiento ? ' vence ' + fmtF(f.vencimiento) : ''}${obsMP(f) ? ' (' + obsMP(f) + ')' : ''}`).join(' | ');
         else if (c.tipo === 'grilla') o[c.etiqueta + ' (%)'] = v && v.porcentaje != null ? v.porcentaje : '';
         else if (c.tipo === 'numero' || c.tipo === 'calculo') o[c.etiqueta + (c.unidad ? ` (${c.unidad})` : '')] = v ?? '';
         else o[c.etiqueta] = v === undefined || v === null ? '' : valorTxt(c, v, d);
