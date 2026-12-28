@@ -176,7 +176,7 @@ async function mantLoadData(cid){
       api(`equipos?cliente_id=eq.${cid}&activo=eq.true&order=nombre.asc&select=*`)
     ]);
     mantSolicitudes=solic;mantOrdenes=ords;mantEquipos=equips;
-    await mantLoadPlan(cid);await mantLoadPoems(cid);await mantCheckPlanVencimientos(cid);
+    await mantLoadPlan(cid);await mantLoadPoems(cid);await mantSincronizarPlan(cid);await mantCheckPlanVencimientos(cid);
     mantUpdateKPIs();mantRenderTab();
   }catch(e){console.error('Error:',e)}
 }
@@ -488,36 +488,191 @@ async function mantEliminarPoem(id){
   try{await api(`mant_poems?id=eq.${id}`,'DELETE');toast('POEM eliminado');await mantLoadPoems(CLIENT_ID);mantRenderPoems()}catch(e){toast('Error: '+e.message,'error')}
 }
 
+// ══ PLAN PREVENTIVO RECURRENTE · BUILD 2026-12-28a ══
+// Fechas del plan: se tratan como texto YYYY-MM-DD (new Date() las corría un día en Argentina)
+const PLAN_CONTROL=['diario','semanal'];           // se registran como lista de control, sin pedido en el Kanban
+const PLAN_DIAS_AVISO=7;                            // recurrentes: el pedido se crea 7 días antes
+let mantPlanVista='ot',mantPlanHist=[];
+let mantPlanFiltros={texto:'',frecuencia:'todas',criticas:false,estado:'todos'};
+const planEsc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const planNorm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const planISO=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const planHoy=()=>planISO(new Date());
+const planF=v=>String(v||'').slice(0,10);
+const planFmt=v=>{const[a,m,d]=planF(v).split('-');return d?`${d}/${m}/${a}`:'—'};
+const planDias=v=>{const[a,m,d]=planF(v).split('-').map(Number),[x,y,z]=planHoy().split('-').map(Number);return Math.round((Date.UTC(a,m-1,d)-Date.UTC(x,y-1,z))/864e5)};
+const planEsControl=p=>!!p.recurrente&&PLAN_CONTROL.includes(planNorm(p.frecuencia));
+
+function planProximoCodigo(){
+  let max=0;mantSolicitudes.forEach(s=>{const m=/^SOL-MA-(\d{1,6})$/.exec(s.codigo||'');if(m)max=Math.max(max,+m[1])});
+  return 'SOL-MA-'+String(Math.max(max,mantSolicitudes.length)+1).padStart(4,'0');
+}
+async function planCompletar(p,fecha,responsable,resultado,obs,solId,otCod){
+  return api('rpc/mant_plan_completar','POST',{p_plan_id:String(p.id),p_fecha_prevista:planF(p.fecha_programada),p_fecha_realizada:fecha,p_responsable:responsable,p_resultado:resultado,p_observaciones:obs||null,p_solicitud_id:solId?String(solId):null,p_orden_codigo:otCod||null});
+}
+// Cuando se cierra la OT de una tarea recurrente: queda en el historial y se programa la siguiente
+async function mantSincronizarPlan(cid){
+  let n=0;
+  for(const p of mantPlan){
+    if(!p.recurrente||!p.solicitud_id)continue;
+    const s=mantSolicitudes.find(x=>x.id===p.solicitud_id);if(!s||s.estado!=='finalizada')continue;
+    const o=mantOrdenes.find(x=>x.solicitud_id===s.id)||{};
+    try{await planCompletar(p,planISO(o.fecha_cierre?new Date(o.fecha_cierre):new Date()),o.responsable||'Sin especificar','conforme',o.descripcion_cierre,s.id,o.codigo);n++}
+    catch(e){console.warn('Plan: no se pudo programar la siguiente',e)}
+  }
+  if(n)await mantLoadPlan(cid);
+}
 async function mantCheckPlanVencimientos(cid){
-  const hoy=new Date(),en30=new Date();en30.setDate(en30.getDate()+30);
-  const pendientes=mantPlan.filter(p=>{if(p.solicitud_creada)return false;const f=new Date(p.fecha_programada);return f>=hoy&&f<=en30});
+  const pendientes=mantPlan.filter(p=>{
+    if(p.solicitud_creada||planEsControl(p))return false;
+    const d=planDias(p.fecha_programada);
+    return p.recurrente?d<=PLAN_DIAS_AVISO:(d>=0&&d<=30);
+  });
   for(const p of pendientes){
+    let tomada=false;
     try{
-      const codigo='SOL-MA-'+String(mantSolicitudes.length+1).padStart(4,'0');
-      const dias=Math.ceil((new Date(p.fecha_programada)-hoy)/(1000*60*60*24));
-      const[sol]=await api('mant_solicitudes?select=*','POST',{cliente_id:cid,codigo,equipo_nombre:p.equipo_nombre,equipo_numero:p.equipo_numero||'0',sector:p.sector||'',solicitante:'Sistema — Plan Preventivo',urgencia:dias<=7?'urgente':'normal',descripcion:`[PLAN PREVENTIVO] ${p.tarea} — ${new Date(p.fecha_programada).toLocaleDateString('es-AR')}`,estado:'solicitada',tipo:'preventivo'});
-      await api(`mant_plan?id=eq.${p.id}`,'PATCH',{solicitud_creada:true,solicitud_id:sol.id});
-    }catch(e){console.warn(e)}
+      // Se reserva la tarea antes de crear el pedido, así dos personas a la vez no lo duplican
+      const r=await api(`mant_plan?id=eq.${p.id}&solicitud_creada=not.is.true`,'PATCH',{solicitud_creada:true});
+      if(!r.length)continue;
+      tomada=true;
+      const dias=planDias(p.fecha_programada);
+      const urgente=p.recurrente?(dias<0||!!p.critica):dias<=7;
+      const[sol]=await api('mant_solicitudes?select=*','POST',{cliente_id:cid,codigo:planProximoCodigo(),equipo_nombre:p.equipo_nombre,equipo_numero:p.equipo_numero||'0',sector:p.sector||'',solicitante:'Sistema — Plan Preventivo',urgencia:urgente?'urgente':'normal',descripcion:`[PLAN PREVENTIVO] ${p.poem?p.poem+' · ':''}${p.tarea} — ${planFmt(p.fecha_programada)}`,estado:'solicitada',tipo:'preventivo'});
+      mantSolicitudes.unshift(sol);p.solicitud_creada=true;p.solicitud_id=sol.id;tomada=false;
+      await api(`mant_plan?id=eq.${p.id}`,'PATCH',{solicitud_id:sol.id});
+    }catch(e){
+      console.warn(e);
+      if(tomada)try{await api(`mant_plan?id=eq.${p.id}`,'PATCH',{solicitud_creada:false})}catch(_){}
+    }
   }
 }
 
+function planEstado(p){
+  const d=planDias(p.fecha_programada);
+  if(!p.recurrente&&p.solicitud_id){const s=mantSolicitudes.find(x=>x.id===p.solicitud_id);if(s&&s.estado==='finalizada')return{k:'realizada',t:'Realizada',c:'16,185,129',h:'#10b981'}}
+  if(d<0)return{k:'vencida',t:'Vencida',c:'239,68,68',h:'#ef4444'};
+  if(d===0)return{k:'hoy',t:'Hoy',c:'0,212,255',h:'#00d4ff'};
+  if(d<=7)return{k:'7',t:'≤7 días',c:'245,158,11',h:'#f59e0b'};
+  if(d<=30)return{k:'30',t:'≤30 días',c:'245,158,11',h:'#f59e0b'};
+  return{k:'ok',t:'OK',c:'16,185,129',h:'#10b981'};
+}
+const planBadge=(t,c,h)=>`<span style="background:rgba(${c},.2);color:${h};padding:2px 8px;border-radius:10px;font-size:10px;white-space:nowrap">${t}</span>`;
+const PLAN_TD='padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px';
+const planTabla=(cab,filas,vacio)=>`<div style="background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden"><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr style="background:var(--bg3)">${cab.map(c=>`<th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">${c}</th>`).join('')}</tr></thead><tbody>${filas||`<tr><td colspan="${cab.length}" style="text-align:center;padding:30px;color:var(--text2);font-size:12px">${vacio}</td></tr>`}</tbody></table></div></div>`;
+const planCoincide=(txt,campos)=>{const h=planNorm(campos.join(' '));return planNorm(txt).split(/\s+/).filter(Boolean).every(w=>h.includes(w))};
+
+function mantPlanVer(v){mantPlanVista=v;mantRenderPlan()}
 function mantRenderPlan(){
-  const hoy=new Date();
-  const proximos=mantPlan.filter(p=>new Date(p.fecha_programada)>=hoy);
-  const vencidos=mantPlan.filter(p=>new Date(p.fecha_programada)<hoy);
-  const renderRow=(p,esVencido)=>{
-    const dias=Math.ceil((new Date(p.fecha_programada)-hoy)/(1000*60*60*24));
-    const badge=esVencido?'<span style="background:rgba(239,68,68,.2);color:#ef4444;padding:2px 8px;border-radius:10px;font-size:10px">Vencido</span>':dias<=7?'<span style="background:rgba(239,68,68,.2);color:#ef4444;padding:2px 8px;border-radius:10px;font-size:10px">≤7 días</span>':dias<=30?'<span style="background:rgba(245,158,11,.2);color:#f59e0b;padding:2px 8px;border-radius:10px;font-size:10px">≤30 días</span>':'<span style="background:rgba(16,185,129,.2);color:#10b981;padding:2px 8px;border-radius:10px;font-size:10px">OK</span>';
-    return`<tr><td style="padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px">${new Date(p.fecha_programada).toLocaleDateString('es-AR')}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px;font-weight:600">${p.equipo_nombre} #${p.equipo_numero}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px">${p.sector||'—'}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px">${p.tarea}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border);font-size:12px">${p.frecuencia||'—'}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border)">${badge}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border);text-align:center">${p.solicitud_creada?'✅':'⏳'}</td><td style="padding:10px 8px;border-bottom:1px solid var(--border)"><button class="mant-btn danger" style="padding:3px 8px;font-size:10px" onclick="mantEliminarPlanItem('${p.id}')">✕</button></td></tr>`;
-  };
-  const allRows=[...vencidos.map(p=>renderRow(p,true)),...proximos.map(p=>renderRow(p,false))];
+  const control=mantPlan.filter(planEsControl),ot=mantPlan.filter(p=>!planEsControl(p));
+  const debe=l=>l.filter(p=>['vencida','hoy'].includes(planEstado(p).k)).length;
+  const F=mantPlanFiltros,frecs=[...new Set(mantPlan.map(p=>p.frecuencia).filter(Boolean))];
+  const b=(v,t)=>`<button class="mant-tab ${mantPlanVista===v?'active':''}" onclick="mantPlanVer('${v}')">${t}</button>`;
+  const opt=(v,t,s)=>`<option value="${planEsc(v)}" ${s===v?'selected':''}>${planEsc(t)}</option>`;
+  const st='padding:5px 8px;font-size:12px;width:';
   document.getElementById('mant-tab-content').innerHTML=`
     <div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;align-items:center">
       <button class="mant-btn primary" onclick="mantImportarPlan()">📥 Importar Excel</button>
       <button class="mant-btn secondary" onclick="mantAgregarItemPlan()">+ Agregar tarea</button>
       <span style="font-size:12px;color:var(--text2);margin-left:auto">${mantPlan.length} tareas</span>
     </div>
-    ${mantPlan.length===0?`<div style="background:var(--bg2);border:1px dashed var(--border);border-radius:12px;padding:40px;text-align:center"><div style="font-size:40px;margin-bottom:12px">📋</div><div style="font-size:15px;font-weight:700;margin-bottom:8px">Sin plan cargado</div><button class="mant-btn primary" onclick="mantImportarPlan()">📥 Importar ahora</button></div>`:`<div style="background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden"><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr style="background:var(--bg3)"><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Fecha</th><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Equipo</th><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Sector</th><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Tarea</th><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Frecuencia</th><th style="padding:8px;text-align:left;font-size:11px;color:var(--text2)">Estado</th><th style="padding:8px;text-align:center;font-size:11px;color:var(--text2)">Sol.</th><th></th></tr></thead><tbody>${allRows.join('')}</tbody></table></div></div>`}`;
+    <div class="mant-tabs" style="max-width:100%">${b('ot',`🔧 Con orden de trabajo (${ot.length})`)}${b('control',`☑️ Control diario y semanal (${control.length}${debe(control)?` · ${debe(control)} para hacer`:''})`)}${b('historial','🕘 Historial')}</div>
+    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <input type="text" class="mant-input" id="plan-buscar" placeholder="🔍 Equipo, tarea o POEM" style="${st}220px" value="${planEsc(F.texto)}" oninput="mantPlanFiltros.texto=this.value;mantRenderPlanLista()">
+      <select class="mant-input" style="${st}140px" onchange="mantPlanFiltros.frecuencia=this.value;mantRenderPlanLista()">${opt('todas','Toda frecuencia',F.frecuencia)}${frecs.map(f=>opt(f,f,F.frecuencia)).join('')}</select>
+      ${mantPlanVista==='historial'?'':`<select class="mant-input" style="${st}130px" onchange="mantPlanFiltros.estado=this.value;mantRenderPlanLista()">${opt('todos','Todo estado',F.estado)}${opt('vencida','Vencidas',F.estado)}${opt('hoy','Para hoy',F.estado)}${opt('7','≤7 días',F.estado)}${opt('30','≤30 días',F.estado)}</select>`}
+      <label style="font-size:12px;color:var(--text2);display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" ${F.criticas?'checked':''} onchange="mantPlanFiltros.criticas=this.checked;mantRenderPlanLista()"> Solo críticas</label>
+      <button class="mant-btn secondary" style="padding:5px 10px;font-size:11px" onclick="mantPlanFiltros={texto:'',frecuencia:'todas',criticas:false,estado:'todos'};mantRenderPlan()">✕ Limpiar</button>
+      <span style="font-size:11px;color:var(--text2);margin-left:auto" id="plan-count"></span>
+    </div>
+    <div id="plan-lista"></div>`;
+  if(mantPlanVista==='historial')mantCargarHistorialPlan();else mantRenderPlanLista();
+}
+async function mantCargarHistorialPlan(){
+  const l=document.getElementById('plan-lista');if(l)l.innerHTML='<div style="color:var(--text2);font-size:12px;padding:30px;text-align:center">Cargando...</div>';
+  try{mantPlanHist=await api(`mant_plan_historial?cliente_id=eq.${CLIENT_ID}&order=created_at.desc&limit=1000&select=*`)}
+  catch(e){mantPlanHist=[];toast('No se pudo leer el historial: '+e.message,'error')}
+  if(mantTab==='plan'&&mantPlanVista==='historial')mantRenderPlanLista();
+}
+function mantRenderPlanLista(){
+  const cont=document.getElementById('plan-lista');if(!cont)return;
+  const F=mantPlanFiltros,cnt=document.getElementById('plan-count');
+  const base=x=>(F.frecuencia==='todas'||x.frecuencia===F.frecuencia)&&(!F.criticas||x.critica)&&planCoincide(F.texto,[x.poem,x.equipo_nombre,x.equipo_numero,x.sector,x.tarea,x.responsable]);
+  const crit=x=>x.critica?' '+planBadge('CRÍTICA','239,68,68','#ef4444'):'';
+  const eq=x=>`${x.poem?`<span style="font-size:10px;color:var(--text2);font-family:monospace">${planEsc(x.poem)}</span><br>`:''}${planEsc(x.equipo_nombre)}${x.equipo_numero&&x.equipo_numero!=='0'?' #'+planEsc(x.equipo_numero):''}`;
+  if(mantPlanVista==='historial'){
+    const l=mantPlanHist.filter(base);if(cnt)cnt.textContent=`${l.length} de ${mantPlanHist.length}`;
+    cont.innerHTML=planTabla(['Prevista','Realizada','Equipo','Tarea','Frecuencia','Realizó','Resultado','OT / Observaciones'],l.map(h=>{
+      const at=planF(h.fecha_realizada)>planF(h.fecha_programada);
+      return`<tr><td style="${PLAN_TD}">${planFmt(h.fecha_programada)}</td><td style="${PLAN_TD}">${planFmt(h.fecha_realizada)}${at?'<br>'+planBadge('fuera de fecha','245,158,11','#f59e0b'):''}</td><td style="${PLAN_TD};font-weight:600">${eq(h)}</td><td style="${PLAN_TD}">${planEsc(h.tarea)}${crit(h)}</td><td style="${PLAN_TD}">${planEsc(h.frecuencia)}</td><td style="${PLAN_TD}">${planEsc(h.responsable)}</td><td style="${PLAN_TD}">${h.resultado==='desvio'?planBadge('Con desvío','239,68,68','#ef4444'):planBadge('Conforme','16,185,129','#10b981')}</td><td style="${PLAN_TD}">${planEsc([h.orden_codigo,h.observaciones].filter(Boolean).join(' · '))||'—'}</td></tr>`}).join(''),'Todavía no hay tareas registradas');
+    return;
+  }
+  const esC=mantPlanVista==='control',todos=mantPlan.filter(p=>planEsControl(p)===esC);
+  const l=todos.filter(p=>base(p)&&(F.estado==='todos'||planEstado(p).k===F.estado)).sort((a,b)=>planF(a.fecha_programada).localeCompare(planF(b.fecha_programada)));
+  if(cnt)cnt.textContent=`${l.length} de ${todos.length}`;
+  const btn=(f,t,c)=>`<button class="mant-btn ${c}" style="padding:3px 8px;font-size:10px" onclick="${f}">${t}</button>`;
+  cont.innerHTML=planTabla(['Fecha','Equipo','Sector','Tarea','Frecuencia','Estado',esC?'Última vez':'Pedido',''],l.map(p=>{
+    const e=planEstado(p),s=p.solicitud_id&&mantSolicitudes.find(x=>x.id===p.solicitud_id);
+    const ult=esC?planFmt(p.ultima_realizada):s?`<a href="#" style="color:#00d4ff" onclick="mantVerSolicitud('${s.id}');return false">${planEsc(s.codigo)}</a>`:p.solicitud_creada?'✅':'⏳';
+    return`<tr><td style="${PLAN_TD}">${planFmt(p.fecha_programada)}</td><td style="${PLAN_TD};font-weight:600">${eq(p)}</td><td style="${PLAN_TD}">${planEsc(p.sector)||'—'}</td><td style="${PLAN_TD}" title="${planEsc(p.justificacion)}">${planEsc(p.tarea)}${crit(p)}</td><td style="${PLAN_TD}">${planEsc(p.frecuencia)||'—'}${p.recurrente?' 🔁':''}</td><td style="${PLAN_TD}">${planBadge(e.t,e.c,e.h)}</td><td style="${PLAN_TD}">${ult}</td><td style="${PLAN_TD}"><div style="display:flex;gap:5px;justify-content:flex-end">${esC?btn(`mantRegistrarControl('${p.id}')`,'☑ Registrar','green'):''}${p.recurrente?btn(`mantVerTareaPlan('${p.id}')`,'Ver','secondary')+btn(`mantEditarTareaPlan('${p.id}')`,'✏️','secondary'):''}${btn(`mantEliminarPlanItem('${p.id}')`,'✕','danger')}</div></td></tr>`}).join(''),mantPlan.length?'Sin tareas con ese filtro':'Sin plan cargado');
+}
+function mantVerTareaPlan(id){
+  const p=mantPlan.find(x=>String(x.id)===id);if(!p)return;
+  const f=(l,v)=>v?`<div class="mant-field"><label>${l}</label><div class="val">${planEsc(v)}</div></div>`:'';
+  document.getElementById('mant-modal-body').innerHTML=`<div class="mant-modal-title"><span>${planEsc([p.poem,p.equipo_nombre].filter(Boolean).join(' — '))}</span><button class="mant-close" onclick="mantCloseModal()">✕</button></div>
+    ${f('Tarea',p.tarea)}${f('Frecuencia',p.frecuencia)}${f('Próxima fecha',planFmt(p.fecha_programada))}${f('Última vez realizada',p.ultima_realizada?planFmt(p.ultima_realizada):'Sin registros')}${f('Tarea crítica',p.critica?'Sí':'No')}${f('Por qué es crítica la tarea',p.justificacion)}${f('Por qué es crítico el equipo',p.justificacion_equipo)}
+    <div class="mant-modal-actions"><button class="mant-btn secondary" onclick="mantCloseModal()">Cerrar</button></div>`;
+  document.getElementById('mant-modal').classList.add('open');
+}
+function mantRegistrarControl(id){
+  const p=mantPlan.find(x=>String(x.id)===id);if(!p)return;
+  let quien='';try{quien=localStorage.getItem('mant_plan_quien_'+CLIENT_ID)||''}catch(_){}
+  document.getElementById('mant-modal-body').innerHTML=`<div class="mant-modal-title"><span>☑️ Registrar control</span><button class="mant-close" onclick="mantCloseModal()">✕</button></div>
+    <div style="font-size:14px;font-weight:600;margin-bottom:4px">${planEsc(p.equipo_nombre)}</div><div style="font-size:13px;color:var(--text2);margin-bottom:16px">${planEsc(p.tarea)} · prevista ${planFmt(p.fecha_programada)}</div>
+    <div class="mant-field"><label>Fecha en que se hizo</label><input type="date" class="mant-input" id="pc-fecha" value="${planHoy()}" max="${planHoy()}"></div>
+    <div class="mant-field"><label>Realizó</label><input class="mant-input" id="pc-quien" value="${planEsc(quien)}" placeholder="Nombre y apellido"></div>
+    <div class="mant-field"><label>Resultado</label><select class="mant-input" id="pc-res"><option value="conforme">Conforme</option><option value="desvio">Con desvío</option></select></div>
+    <div class="mant-field"><label>Observaciones (obligatorio si hubo desvío)</label><textarea class="mant-input mant-textarea" id="pc-obs"></textarea></div>
+    <div class="mant-modal-actions"><button class="mant-btn primary" id="pc-guardar" onclick="mantGuardarControl('${p.id}')">💾 Guardar</button><button class="mant-btn secondary" onclick="mantCloseModal()">Cancelar</button></div>`;
+  document.getElementById('mant-modal').classList.add('open');
+}
+async function mantGuardarControl(id){
+  const p=mantPlan.find(x=>String(x.id)===id);if(!p)return;
+  const v=i=>document.getElementById(i).value.trim(),fecha=v('pc-fecha'),quien=v('pc-quien'),res=v('pc-res'),obs=v('pc-obs');
+  if(!fecha||!quien){toast('Completá la fecha y quién lo realizó','error');return}
+  if(fecha>planHoy()){toast('La fecha no puede ser futura','error');return}
+  if(res==='desvio'&&!obs){toast('Describí el desvío en observaciones','error');return}
+  const b=document.getElementById('pc-guardar');b.disabled=true;
+  try{
+    const prox=await planCompletar(p,fecha,quien,res,obs);
+    try{localStorage.setItem('mant_plan_quien_'+CLIENT_ID,quien)}catch(_){}
+    toast('✅ Registrado. Próxima: '+planFmt(prox));mantCloseModal();await mantLoadPlan(CLIENT_ID);mantRenderPlan();
+  }catch(e){b.disabled=false;toast('Error: '+e.message,'error')}
+}
+async function mantEditarTareaPlan(id){
+  const clave=prompt('🔐 Clave de edición:');if(clave===null)return;if(!(await iallCheckClave('editar',clave))){toast('Clave incorrecta','error');return}
+  const p=mantPlan.find(x=>String(x.id)===id);if(!p)return;
+  const act=mantEquipos.find(e=>e.nombre===p.equipo_nombre&&String(e.numero)===String(p.equipo_numero));
+  const n=mantPlan.filter(x=>x.recurrente&&x.equipo_nombre===p.equipo_nombre&&x.equipo_numero===p.equipo_numero).length;
+  document.getElementById('mant-modal-body').innerHTML=`<div class="mant-modal-title"><span>✏️ Editar tarea del plan</span><button class="mant-close" onclick="mantCloseModal()">✕</button></div>
+    <div style="font-size:14px;font-weight:600;margin-bottom:4px">${planEsc(p.equipo_nombre)}</div><div style="font-size:13px;color:var(--text2);margin-bottom:16px">${planEsc(p.tarea)} · ${planEsc(p.frecuencia)}</div>
+    <div class="mant-field"><label>Próxima fecha (las siguientes se calculan desde acá)</label><input type="date" class="mant-input" id="pe-fecha" value="${planF(p.fecha_programada)}"></div>
+    <div class="mant-field"><label>Equipo de la pestaña Equipos</label><select class="mant-input" id="pe-equipo"><option value="">— Dejar como está —</option>${mantEquipos.map(e=>`<option value="${e.id}" ${act&&act.id===e.id?'selected':''}>${planEsc(e.nombre)} #${planEsc(e.numero)}${e.sector?' · '+planEsc(e.sector):''}</option>`).join('')}</select></div>
+    <label style="font-size:12px;color:var(--text2);display:flex;gap:6px;align-items:center"><input type="checkbox" id="pe-todas" checked> Vincular el equipo en sus ${n} tareas (la fecha cambia solo en esta)</label>
+    <div class="mant-modal-actions"><button class="mant-btn primary" onclick="mantGuardarTareaPlan('${p.id}')">💾 Guardar</button><button class="mant-btn secondary" onclick="mantCloseModal()">Cancelar</button></div>`;
+  document.getElementById('mant-modal').classList.add('open');
+}
+async function mantGuardarTareaPlan(id){
+  const p=mantPlan.find(x=>String(x.id)===id);if(!p)return;
+  const fecha=document.getElementById('pe-fecha').value,e=mantEquipos.find(x=>String(x.id)===document.getElementById('pe-equipo').value),todas=document.getElementById('pe-todas').checked;
+  if(!fecha){toast('Elegí la fecha','error');return}
+  try{
+    if(fecha!==planF(p.fecha_programada))await api(`mant_plan?id=eq.${p.id}`,'PATCH',{fecha_programada:fecha,fecha_inicio:fecha});
+    if(e){
+      const ids=(todas?mantPlan.filter(x=>x.recurrente&&x.equipo_nombre===p.equipo_nombre&&x.equipo_numero===p.equipo_numero):[p]).map(x=>x.id);
+      await api(`mant_plan?id=in.(${ids.join(',')})`,'PATCH',{equipo_nombre:e.nombre,equipo_numero:String(e.numero??'0'),sector:e.sector||''});
+    }
+    toast('✅ Tarea actualizada');mantCloseModal();await mantLoadData(CLIENT_ID);
+  }catch(err){toast('Error: '+err.message,'error')}
 }
 
 function mantImportarPlan(){
@@ -554,7 +709,8 @@ function mantAgregarItemPlan(){
     <div class="mant-field"><label>Número</label><input class="mant-input" id="np-numero" placeholder="001"></div>
     <div class="mant-field"><label>Sector</label><input class="mant-input" id="np-sector"></div>
     <div class="mant-field"><label>Tarea</label><input class="mant-input" id="np-tarea" placeholder="Ej: Limpieza de filtros"></div>
-    <div class="mant-field"><label>Frecuencia</label><select class="mant-input" id="np-frec"><option value="Semanal">Semanal</option><option value="Mensual" selected>Mensual</option><option value="Bimestral">Bimestral</option><option value="Trimestral">Trimestral</option><option value="Semestral">Semestral</option><option value="Anual">Anual</option></select></div>
+    <div class="mant-field"><label>Frecuencia</label><select class="mant-input" id="np-frec"><option value="Diario">Diario</option><option value="Semanal">Semanal</option><option value="Mensual" selected>Mensual</option><option value="Bimestral">Bimestral</option><option value="Trimestral">Trimestral</option><option value="Semestral">Semestral</option><option value="Anual">Anual</option></select></div>
+    <label style="font-size:12px;color:var(--text2);display:flex;gap:6px;align-items:center"><input type="checkbox" id="np-rec" checked> Repetir automáticamente según la frecuencia</label>
     <div class="mant-modal-actions"><button class="mant-btn primary" onclick="mantGuardarItemPlan()">💾 Guardar</button><button class="mant-btn secondary" onclick="mantCloseModal()">Cancelar</button></div>`;
   document.getElementById('mant-modal').classList.add('open');
 }
@@ -566,7 +722,8 @@ async function mantGuardarItemPlan(){
   const tarea=document.getElementById('np-tarea').value.trim();
   const frecuencia=document.getElementById('np-frec').value;
   if(!fecha||!equipo_nombre||!tarea){toast('Completá los campos requeridos','error');return}
-  try{await api('mant_plan?select=*','POST',{cliente_id:CLIENT_ID,fecha_programada:fecha,equipo_nombre,equipo_numero,sector,tarea,frecuencia,solicitud_creada:false});toast('✅ Tarea agregada');mantCloseModal();await mantLoadData(CLIENT_ID);mantSetTab('plan')}catch(e){toast('Error: '+e.message,'error')}
+  const rec=document.getElementById('np-rec').checked;
+  try{await api('mant_plan?select=*','POST',{cliente_id:CLIENT_ID,fecha_programada:fecha,equipo_nombre,equipo_numero,sector,tarea,frecuencia,solicitud_creada:false,...(rec?{recurrente:true,fecha_inicio:fecha}:{})});toast('✅ Tarea agregada');mantCloseModal();await mantLoadData(CLIENT_ID);mantSetTab('plan')}catch(e){toast('Error: '+e.message,'error')}
 }
 async function mantEliminarPlanItem(id){
   if(!confirm('¿Eliminar esta tarea?'))return;
