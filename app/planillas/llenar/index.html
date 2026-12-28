@@ -162,6 +162,25 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
 .md h3{font:600 19px var(--disp);margin:0 0 8px}
 .md .acts{display:grid;gap:10px;margin-top:16px}
 @media(min-width:600px){.ov{place-items:center}}
+/* materias primas de depósito */
+.mi{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--soft);scroll-margin-top:90px}
+.mi.err{border-color:var(--bad);background:#fff;box-shadow:0 0 0 3px var(--bad-bg)}
+.mi.nou{opacity:.75}
+.mi-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px} .mi.nou .mi-h{margin:0}
+.nu{min-height:40px;border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:6px 12px;font-weight:600;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.nu.on{background:var(--faint);border-color:var(--faint);color:#fff}
+.mi-l{margin-top:8px} .mt{margin-top:8px}
+.ml{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.ml small{display:block;color:var(--muted);font-size:13px} .ml-q{font:600 15px var(--mono);white-space:nowrap}
+.ml.sug{display:block;color:var(--muted);font-size:14px;border:0;padding:4px 0}
+.md.mx{max-height:92vh;overflow:auto}
+.mx-l{display:grid;gap:8px;max-height:38vh;overflow:auto;margin:10px 0}
+.mx-r{display:flex;align-items:center;gap:10px;justify-content:space-between;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.mx-r small{display:block;color:var(--muted);font-size:13px} .mx-r input.in{width:96px;flex:none;min-height:46px;padding:8px 10px}
+.mx-r.no{background:var(--soft)} .pill.b{background:var(--bad-bg);color:var(--bad)}
+.mx-m summary{cursor:pointer;font-weight:600;padding:8px 0} .mx-g{display:grid;gap:8px} .mx-g label{font-size:13px;font-weight:600;color:var(--muted)}
+.cods{display:grid;gap:6px;margin:14px 0} .cods div{border:1px solid var(--line);border-radius:12px;padding:10px 14px;text-align:left;background:var(--card)}
+.cods b{font:600 18px var(--mono)} .cods small{display:block;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -195,6 +214,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
      tabla          → datos[id] = [{ _fila:'Cámara 1', col1:…, col2:… }, …]
      grilla         → datos[id] = { valores:{item:'Cumple'…}, observaciones:{item:'…'}, puntaje, maximo, porcentaje }
      calculo        → datos[id] = número calculado (A op B), o null si falta algún número
+     materiales     → datos[id] = [{ ingrediente, codigo, producto, lote, vencimiento, cantidad, unidad, origen, fefo }, …]
      datos._alertas = [{ campo, valor, min, max }]  (números fuera de rango)
      planilla.control = { elaboro, reviso, aprobo } (sectores de la versión, para mostrar)
      datos._firma   = '<svg …>'  firma del operario (esquema.firma !== false: por defecto todas la piden)
@@ -206,7 +226,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-12-21b';
+const BUILD = '2026-12-28a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -511,6 +531,285 @@ function pintarFueraCalc(o, c, p) {
   if (msg) { if (!m) { m = document.createElement('div'); m.className = 'msg w calc-w'; f.appendChild(m); } m.textContent = msg; }
   else if (m) m.remove();
 }
+/* ============================================================
+   MATERIAS PRIMAS DE DEPÓSITO (tipo 'materiales') · 2026-12-28
+   El operario carga la cantidad y el sistema asigna los lotes del depósito por FEFO.
+   Definición: { deposito, unidad, campo_receta, agregar_otros, tabla_destino, columna_destino,
+                 ingredientes:[{ id, etiqueta, buscar, excluir, codigos, recetas, unidad, sin_lote, elegir }] }
+   En pantalla: VAL[id] = { f:{ <ingrediente>:{ cant, nou, man, lotes:[…] } }, x:[ { k, etiqueta, codigos, cant, … } ] }
+   Se guarda:   datos[id] = [{ ingrediente, codigo, producto, marca, lote, vencimiento, cantidad, unidad, origen, fefo, destino }]
+     origen: 'deposito' (descuenta stock) · 'manual' (lote no listado) · 'sin_lote' · 'no_usada'
+   ============================================================ */
+let DEPS = {};             // depósito → { fecha, lotes, nombre, local, error }
+let MX = null;             // ventana de lotes abierta
+const mNorm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const m3 = n => Math.round((+n || 0) * 1000) / 1000;
+const mNum = n => m3(n).toLocaleString('es-AR', { maximumFractionDigits: 3 });
+const mFecha = f => f ? String(f).slice(0, 10).split('-').reverse().join('/') : 's/venc.';
+const mUni = u => { const x = mNorm(u).replace(/\./g, ''); return /^(kg|kgs|kilo|kilos|kilogramo|kilogramos)$/.test(x) ? 'kg' : /^(l|lt|lts|litro|litros)$/.test(x) ? 'L' : x; };
+const mClave = l => l.codigo + '|' + mNorm(l.lote).toUpperCase();
+const mHoy = () => localISO(new Date()).slice(0, 10);
+const mVencido = l => !!(l.venc && l.venc < mHoy());
+const camposMat = pl => ((pl && pl.esquema && pl.esquema.campos) || []).filter(c => c.tipo === 'materiales');
+
+// baja el stock del depósito y lo guarda en el equipo; sin señal usa el último guardado
+async function cargarDeposito(dep) {
+  if (PREVIEW || DEMO) { DEPS[dep] = depEjemplo(dep); return; }
+  const k = `${CID}|dep|${dep}`;
+  try {
+    const d = await rpc('planillas_deposito_stock', { p_cliente: CID, p_deposito: dep }, 10000);
+    DEPS[dep] = { fecha: d.generado_at, nombre: d.nombre, lotes: d.lotes || [] };
+    idbPut('paquetes', DEPS[dep], k).catch(() => {});
+  } catch (e) {
+    console.warn('depósito ' + dep, e);
+    const g = await idbGet('paquetes', k).catch(() => null);
+    DEPS[dep] = g && g.lotes ? { ...g, local: true } : { lotes: [], error: e.http ? e.message : 'Sin señal y sin lotes guardados en este equipo.' };
+  }
+  // lo ya usado en registros que todavía no se enviaron también cuenta como consumido
+  const usado = {};
+  (await idbAll('cola')).forEach(it => Object.values((it.reg && it.reg.datos) || {}).forEach(v => {
+    if (Array.isArray(v)) v.forEach(r => { if (r && r.origen === 'deposito' && it.reg.cliente_id === CID && (r.deposito || dep) === dep) { const c = mClave(r); usado[c] = (usado[c] || 0) + (+r.cantidad || 0); } });
+  }));
+  DEPS[dep] = { ...DEPS[dep], lotes: DEPS[dep].lotes.map(l => ({ ...l, cantidad: m3(l.cantidad - (usado[mClave(l)] || 0)) })).filter(l => l.cantidad > 0.0005) };
+}
+// para que la planilla se pueda abrir sin señal, los lotes se guardan al abrir la lista
+function precargarDepositos() {
+  if (PREVIEW || DEMO || OFFLINE) return;
+  [...new Set(K.planillas.flatMap(camposMat).map(c => c.deposito))].forEach(d => cargarDeposito(d));
+}
+async function refrescarMateriales() {
+  const cs = camposMat(PL); if (!cs.length) return;
+  const pl = PL;
+  await Promise.all([...new Set(cs.map(c => c.deposito))].map(cargarDeposito));
+  if (PL !== pl || !OP || pendiente || !$('#campos')) return;
+  mReasignar(); cs.forEach(c => { if (document.getElementById('w-' + c.id)) rerender(c.id); });
+}
+
+const mIngs = c => {      // ingredientes que corresponden a la receta elegida
+  const r = c.campo_receta ? VAL[c.campo_receta] : null;
+  return (c.ingredientes || []).filter(i => !c.campo_receta || !(i.recetas && i.recetas.length) || i.recetas.includes(r));
+};
+const mSinReceta = c => !!(c.campo_receta && vacio(VAL[c.campo_receta]));
+const mVal = c => { const v = VAL[c.id]; if (!v || !v.f) VAL[c.id] = { f: {}, x: [] }; return VAL[c.id]; };
+// filas en pantalla: las de la receta + las agregadas por el operario
+function mFilas(c) {
+  const v = mVal(c);
+  return mIngs(c).map(i => ({ k: i.id, def: i, st: v.f[i.id] || (v.f[i.id] = {}) }))
+    .concat(v.x.map(x => ({ k: x.k, def: x, st: x, extra: true })));
+}
+const mUnidad = (c, d) => d.unidad || c.unidad || '';
+function mCoincide(d, l) {
+  if (d.codigos && d.codigos.length) return d.codigos.includes(l.codigo);
+  const p = mNorm(l.producto), partes = s => String(s || '').split(',').map(mNorm).filter(Boolean);
+  if (partes(d.excluir).some(x => p.includes(x))) return false;
+  return partes(d.buscar).some(a => a.split(' ').every(w => p.includes(w)));
+}
+const mUnidadOk = (c, d, l) => { const u = mUni(mUnidad(c, d)); return !u || mUni(l.unidad) === u; };
+const mOrden = (a, b) => (a.venc || '9999') < (b.venc || '9999') ? -1 : (a.venc || '9999') > (b.venc || '9999') ? 1 : String(a.lote).localeCompare(String(b.lote));
+const mLotesDep = c => ((DEPS[c.deposito] || {}).lotes || []);
+const mCandidatos = (c, d, art) => mLotesDep(c).filter(l => mCoincide(d, l) && (!art || l.codigo === art)).sort(mOrden);
+// artículos distintos entre los que hay que elegir (ej.: neutros): FEFO se aplica dentro del elegido, nunca mezcla productos
+const mArticulos = (c, d) => d.elegir ? [...new Map(mCandidatos(c, d).filter(l => !mVencido(l) && mUnidadOk(c, d, l)).map(l => [l.codigo, l.producto])).entries()] : [];
+const mArt = (c, f) => { const as = mArticulos(c, f.def); return as.length === 1 ? as[0][0] : as.some(a => a[0] === f.st.art) ? f.st.art : null; };
+const mFaltaArt = (c, f) => !!f.def.elegir && !f.st.man && mArticulos(c, f.def).length > 1 && !mArt(c, f);
+
+// asigna los lotes por FEFO a todas las filas que no se eligieron a mano (lo elegido a mano se reserva primero)
+function mReasignar() {
+  const libre = {};
+  const cs = camposMat(PL);
+  cs.forEach(c => mLotesDep(c).forEach(l => { libre[c.deposito + mClave(l)] = l.cantidad; }));
+  const usar = (c, l, q) => { const k = c.deposito + mClave(l); libre[k] = m3((libre[k] || 0) - q); };
+  const filas = cs.flatMap(c => mFilas(c).map(f => ({ c, ...f })));
+  filas.filter(f => f.st.man).forEach(f => (f.st.lotes || []).forEach(l => { if (!l.fuera) usar(f.c, l, l.cant); }));
+  filas.filter(f => !f.st.man).forEach(f => {
+    f.st.lotes = []; f.st.falta = 0;
+    let q = numero(f.st.cant);
+    if (f.def.sin_lote || f.st.nou || !(q > 0) || mFaltaArt(f.c, f)) return;
+    for (const l of mCandidatos(f.c, f.def, mArt(f.c, f))) {
+      if (q <= 0.0005) break;
+      const hay = libre[f.c.deposito + mClave(l)] || 0;
+      if (mVencido(l) || !mUnidadOk(f.c, f.def, l) || hay <= 0.0005) continue;
+      const u = m3(Math.min(hay, q));
+      f.st.lotes.push({ codigo: l.codigo, producto: l.producto, marca: l.marca || null, lote: l.lote, venc: l.venc || null, unidad: l.unidad, cant: u });
+      usar(f.c, l, u); q = m3(q - u);
+    }
+    f.st.falta = q > 0.0005 ? q : 0;
+  });
+  filas.forEach(f => {      // ¿se dejó un lote que vencía antes?
+    f.st.noFefo = !!f.st.man && (f.st.lotes || []).some(u => !u.fuera && mCandidatos(f.c, f.def, f.def.elegir ? u.codigo : null).some(l =>
+      !mVencido(l) && mUnidadOk(f.c, f.def, l) && mOrden(l, u) < 0 && (l.venc || '9999') < (u.venc || '9999') && (libre[f.c.deposito + mClave(l)] || 0) > 0.0005));
+  });
+  return libre;
+}
+
+function mLotesHTML(c, f) {
+  const { st, def } = f, u = mUnidad(c, def), q = numero(st.cant);
+  if (def.sin_lote) return '';
+  if (st.nou) return '';
+  if (mFaltaArt(c, f)) return '<div class="ml sug">Elegí cuál usaste para ver sus lotes.</div>';
+  const cand = mCandidatos(c, def, mArt(c, f)), malU = cand.filter(l => !mUnidadOk(c, def, l));
+  const out = (st.lotes || []).map(l => `<div class="ml"><span><b>${esc(l.lote || 's/lote')}</b> · vence ${mFecha(l.venc)}<small>${esc(l.producto)}${l.marca ? ' · ' + esc(l.marca) : ''}</small></span>
+    <span class="ml-q">${mNum(l.cant)} ${esc(l.unidad || u)}</span>${l.fuera ? '<span class="pill w">no listado</span>' : ''}</div>`);
+  if (!(q > 0)) {
+    const p = cand.find(l => !mVencido(l) && mUnidadOk(c, def, l));
+    out.push(p ? `<div class="ml sug">Próximo a vencer: <b>${esc(p.lote || 's/lote')}</b> · ${mFecha(p.venc)} · hay ${mNum(p.cantidad)} ${esc(p.unidad)}</div>`
+      : `<div class="ml sug">No hay lotes disponibles en el depósito.</div>`);
+  }
+  if (st.falta) out.push(`<div class="msg w">Faltan ${mNum(st.falta)} ${esc(u)} en el depósito. Tocá <b>Elegir lotes</b> y cargá el que usaste.</div>`);
+  if (malU.length) out.push(`<div class="msg w">${esc(malU[0].producto)} figura en stock en «${esc(malU[0].unidad || 'sin unidad')}» y acá se carga en ${esc(u)}: hay que corregir la unidad en Stock MP.</div>`);
+  if (st.noFefo) out.push('<div class="msg w">Hay un lote que vence antes. Queda registrado que no se siguió FEFO.</div>');
+  out.push(`<button type="button" class="linkbtn" onclick="mAbrir('${c.id}','${f.k}')">${(st.lotes || []).length ? 'Cambiar lotes' : 'Elegir lotes'}</button>`);
+  return out.join('');
+}
+function mFilaHTML(c, f) {
+  const { st, def, k } = f, e = ERRS[`${c.id}.${k}`], u = f.extra && !def.unidad ? (((st.lotes || [])[0] || {}).unidad || '') : mUnidad(c, def);
+  const tinas = f.extra && c.tabla_destino ? [...new Set((VAL[c.tabla_destino] || []).map(r => r[c.columna_destino]).filter(Boolean))] : [];
+  return `<div class="mi${e ? ' err' : ''}${st.nou ? ' nou' : ''}" id="w-${c.id}.${k}">
+    <div class="mi-h"><b>${esc(def.etiqueta)}</b>${f.extra ? `<button type="button" class="rm" onclick="mQuitar('${c.id}','${k}')">Quitar</button>`
+      : `<button type="button" class="nu${st.nou ? ' on' : ''}" onclick="mNoUsada('${c.id}','${k}')">${st.nou ? '✓ No se usó' : 'No se usó'}</button>`}</div>
+    ${st.nou ? '' : `<div class="num"><input class="in" type="text" inputmode="decimal" placeholder="0" value="${esc(st.cant ?? '')}" aria-label="${esc(def.etiqueta)}" oninput="mCant('${c.id}','${k}',this.value)">
+      <span class="u">${esc(u)}</span></div>
+    ${!def.sin_lote && mArticulos(c, def).length > 1 ? `<select class="in mt" aria-label="Artículo de ${esc(def.etiqueta)}" onchange="mArticulo('${c.id}','${k}',this.value)"><option value="">¿Cuál usaste?</option>${mArticulos(c, def).map(([cod, p]) => `<option value="${esc(cod)}" ${cod === (st.man ? ((st.lotes || [])[0] || {}).codigo : st.art) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>` : ''}
+    ${tinas.length > 1 ? `<select class="in mt" aria-label="Tina" onchange="mTina('${c.id}','${k}',this.value)"><option value="">Todas las tinas</option>${tinas.map(t => `<option ${t === st.destino ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}
+    <div class="mi-l" id="ml-${c.id}-${k}">${mLotesHTML(c, f)}</div>`}
+    ${e ? `<div class="msg e">${esc(e)}</div>` : ''}</div>`;
+}
+function materialesHTML(c) {
+  if (mSinReceta(c)) { const r = (PL.esquema.campos || []).find(x => x.id === c.campo_receta); return `<div class="help" style="margin:0">Elegí primero «${esc(r ? r.etiqueta : c.campo_receta)}».</div>`; }
+  const d = DEPS[c.deposito];
+  mReasignar();
+  const av = !d ? '<div class="ml sug">Buscando los lotes del depósito…</div>'
+    : d.error ? `<div class="alert">No se pudieron leer los lotes del depósito (${esc(d.error)}). Podés cargar los lotes a mano.</div>`
+    : d.local ? `<div class="alert">Sin señal: se usan los lotes guardados el ${esc(fmtDT(new Date(d.fecha)))}.</div>` : '';
+  return av + mFilas(c).map(f => mFilaHTML(c, f)).join('')
+    + (c.agregar_otros ? `<button type="button" class="add" onclick="mAgregar('${c.id}')">+ Agregar ${(c.ingredientes || []).length ? 'otra materia prima' : 'del depósito'}</button>` : '');
+}
+const mCampo = id => (PL.esquema.campos || []).find(c => c.id === id);
+const mFila = (id, k) => mFilas(mCampo(id)).find(f => f.k === k);
+function mPintarLotes() {   // solo los lotes: no toca el número que se está escribiendo
+  mReasignar();
+  camposMat(PL).forEach(c => mFilas(c).forEach(f => { const el = document.getElementById(`ml-${c.id}-${f.k}`); if (el) el.innerHTML = mLotesHTML(c, f); }));
+}
+function mCant(id, k, v) {
+  const f = mFila(id, k); f.st.cant = v; f.st.man = false;
+  const e = `${id}.${k}`; if (ERRS[e]) { delete ERRS[e]; const w = document.getElementById('w-' + e); if (w) { w.classList.remove('err'); const m = w.querySelector(':scope > .msg.e'); if (m) m.remove(); } }
+  mPintarLotes();
+}
+function mArticulo(id, k, v) { const s = mFila(id, k).st; s.art = v || null; s.man = false; delete ERRS[`${id}.${k}`]; rerender(id); }
+function mTina(id, k, v) { mFila(id, k).st.destino = v || null; }
+function mNoUsada(id, k) { const s = mFila(id, k).st; const on = !s.nou; Object.assign(s, { nou: on, cant: '', man: false, lotes: [] }); delete ERRS[`${id}.${k}`]; rerender(id); }
+function mQuitar(id, k) { const v = VAL[id]; v.x = v.x.filter(x => x.k !== k); delete ERRS[`${id}.${k}`]; rerender(id); }
+
+/* ---------- ventana: elegir lotes / agregar materia prima ---------- */
+function mAbrir(id, k) {
+  const c = mCampo(id), f = mFila(id, k);
+  MX = { id, k, q: '', sel: {}, man: { prod: '', lote: '', venc: '', cant: '' } };
+  (f.st.lotes || []).forEach(l => { if (l.fuera) MX.man = { prod: l.producto, lote: l.lote, venc: l.venc || '', cant: String(l.cant) }; else MX.sel[mClave(l)] = String(l.cant); });
+  mPintarVentana(c, f.def);
+}
+function mAgregar(id) { MX = { id, k: null, q: '', sel: {}, man: { prod: '', lote: '', venc: '', cant: '' } }; mPintarVentana(mCampo(id), null); }
+function mPintarVentana(c, def) {
+  $('#modal').innerHTML = `<div class="ov"><div class="md mx"><h3>${def ? esc(def.etiqueta) : 'Agregar del depósito'}</h3>
+    <div class="help" style="margin:0 0 8px">Poné cuánto usaste de cada lote. Arriba, el que vence primero.</div>
+    <input class="in" id="mx-q" placeholder="${def ? 'Buscar otro artículo del depósito…' : 'Buscar por parte del nombre, código o lote…'}" oninput="MX.q=this.value;mListar()">
+    <div class="mx-l" id="mx-l"></div>
+    <details class="mx-m" ${MX.man.cant || !mLotesDep(c).length ? 'open' : ''}><summary>Usé un lote que no figura</summary>
+      <div class="mx-g">${def ? '' : `<label>Producto<input class="in" value="${esc(MX.man.prod)}" oninput="MX.man.prod=this.value"></label>`}
+        ${def ? `<label>Marca<input class="in" value="${esc(MX.man.prod === def.etiqueta ? '' : MX.man.prod)}" oninput="MX.man.prod=this.value"></label>` : ''}
+        <label>Lote<input class="in" value="${esc(MX.man.lote)}" oninput="MX.man.lote=this.value"></label>
+        <label>Vencimiento<input class="in" type="date" value="${esc(MX.man.venc)}" oninput="MX.man.venc=this.value"></label>
+        <label>Cantidad<input class="in" inputmode="decimal" value="${esc(MX.man.cant)}" oninput="MX.man.cant=this.value"></label></div>
+      <div class="help" style="margin:8px 0 0">No descuenta stock y queda marcado para revisar.</div></details>
+    <div class="msg e" id="mx-e"></div>
+    <div class="acts"><button class="btn" onclick="mAceptar()">Usar estos lotes</button>
+      ${def && def.id && MX.k && !def.k ? '<button class="btn sec2" onclick="mSugerencia()">Volver a la sugerencia</button>' : ''}
+      <button class="btn sec2" onclick="cerrarModal()">Cancelar</button></div></div></div>`;
+  mListar();
+}
+function mListar() {
+  const c = mCampo(MX.id), def = MX.k ? mFila(MX.id, MX.k).def : null, q = mNorm(MX.q);
+  const todos = mLotesDep(c).slice().sort(mOrden);
+  const ls = todos.filter(l => MX.sel[mClave(l)] || (q ? mNorm([l.producto, l.marca, l.codigo, l.lote].join(' ')).includes(q) : def ? mCoincide(def, l) : true));
+  $('#mx-l').innerHTML = ls.length ? ls.slice(0, 60).map(l => {
+    const k = mClave(l), v = mVencido(l), mu = def && !def.k && !mUnidadOk(c, def, l);
+    return `<div class="mx-r${v || mu ? ' no' : ''}"><span><b>${esc(l.producto)}</b><small>Lote ${esc(l.lote || 's/lote')} · vence ${mFecha(l.venc)} · hay ${mNum(l.cantidad)} ${esc(l.unidad)}</small>
+      ${v ? '<span class="pill b">Vencido: no se puede usar</span>' : mu ? `<span class="pill w">En stock está en «${esc(l.unidad || 'sin unidad')}»: corregir en Stock MP</span>` : ''}</span>
+      ${v || mu ? '' : `<input class="in" inputmode="decimal" placeholder="0" aria-label="Cantidad del lote ${esc(l.lote)}" value="${esc(MX.sel[k] || '')}" data-mk="${esc(k)}" oninput="MX.sel[this.dataset.mk]=this.value">`}</div>`;
+  }).join('') : `<div class="help" style="margin:12px 0">${q ? 'Ningún artículo coincide con la búsqueda.' : 'No hay lotes disponibles.'}</div>`;
+}
+function mAceptar() {
+  const c = mCampo(MX.id), err = m => { $('#mx-e').textContent = m; }, f = MX.k ? mFila(MX.id, MX.k) : null;
+  const otros = {};        // lo que ya usan otras filas elegidas a mano
+  camposMat(PL).filter(x => x.deposito === c.deposito).forEach(x => mFilas(x).forEach(o => { if (o.st.man && !(x.id === MX.id && o.k === MX.k)) (o.st.lotes || []).forEach(l => { if (!l.fuera) otros[mClave(l)] = (otros[mClave(l)] || 0) + l.cant; }); }));
+  const lotes = [];
+  for (const l of mLotesDep(c).slice().sort(mOrden)) {
+    const t = MX.sel[mClave(l)]; if (vacio(t)) continue;
+    const q = numero(t); if (isNaN(q) || q < 0) return err(`Lote ${l.lote}: ingresá un número válido`);
+    if (!q) continue;
+    const hay = m3(l.cantidad - (otros[mClave(l)] || 0));
+    if (q > hay + 0.0005) return err(`Lote ${l.lote}: hay ${mNum(Math.max(0, hay))} ${l.unidad} disponibles`);
+    lotes.push({ codigo: l.codigo, producto: l.producto, marca: l.marca || null, lote: l.lote, venc: l.venc || null, unidad: l.unidad, cant: m3(q) });
+  }
+  if (!vacio(MX.man.cant)) {
+    const q = numero(MX.man.cant); if (isNaN(q) || q <= 0) return err('Lote no listado: ingresá una cantidad válida');
+    if (!MX.man.lote.trim()) return err('Lote no listado: falta el número de lote');
+    if (!MX.man.venc) return err('Lote no listado: falta el vencimiento');
+    if (MX.man.venc < mHoy()) return err('Ese lote está vencido: no se puede usar');
+    if (!f && !MX.man.prod.trim()) return err('Lote no listado: falta el nombre del producto');
+    lotes.push({ codigo: null, producto: MX.man.prod.trim() || f.def.etiqueta, marca: null, lote: MX.man.lote.trim().toUpperCase(), venc: MX.man.venc, unidad: f ? mUnidad(c, f.def) : '', cant: m3(q), fuera: true });
+  } else if (MX.man.lote.trim()) return err('Lote no listado: falta la cantidad');
+  if (!lotes.length) return err('Poné la cantidad de al menos un lote');
+  const poner = (st, ls) => { Object.assign(st, { lotes: ls, man: true, nou: false, falta: 0, cant: String(m3(ls.reduce((s, l) => s + l.cant, 0))).replace('.', ',') }); };
+  if (f) { poner(f.st, lotes); delete ERRS[`${MX.id}.${MX.k}`]; }
+  else {                    // una fila nueva por artículo
+    const g = {}; lotes.forEach(l => (g[l.codigo || 'x' + l.producto] = g[l.codigo || 'x' + l.producto] || []).push(l));
+    Object.values(g).forEach(ls => { const x = { k: 'x' + uuid().slice(0, 8), etiqueta: ls[0].producto, codigos: ls[0].codigo ? [ls[0].codigo] : ['—'], unidad: ls[0].unidad || '' }; poner(x, ls); VAL[MX.id].x.push(x); });
+    delete ERRS[MX.id];
+  }
+  const id = MX.id; cerrarModal(); rerender(id);
+}
+function mSugerencia() { const f = mFila(MX.id, MX.k), id = MX.id; f.st.man = false; cerrarModal(); rerender(id); }
+
+/* ---------- validar y guardar ---------- */
+function validarMateriales(c, errs) {
+  if (mSinReceta(c)) { errs[c.id] = 'Falta elegir la base'; return; }
+  mReasignar();
+  const fs = mFilas(c); let usadas = 0;
+  fs.forEach(f => {
+    const p = `${c.id}.${f.k}`, q = numero(f.st.cant);
+    if (f.st.nou) return;
+    if (q === null) { if (c.obligatorio || f.extra) errs[p] = 'Cargá la cantidad o tocá «No se usó»'; return; }
+    if (isNaN(q) || q <= 0) { errs[p] = 'Ingresá un número mayor que cero'; return; }
+    usadas++;
+    if (mFaltaArt(c, f)) { errs[p] = 'Elegí cuál usaste'; return; }
+    if (!f.def.sin_lote && f.st.falta) errs[p] = `Faltan ${mNum(f.st.falta)} ${mUnidad(c, f.def)} sin lote`;
+  });
+  if (c.obligatorio && !usadas && !fs.some(f => errs[`${c.id}.${f.k}`])) errs[c.id] = 'Cargá al menos una materia prima';
+}
+function datosMateriales(c) {
+  mReasignar();
+  const out = [];
+  mFilas(c).forEach(f => {
+    const base = { ingrediente: f.def.etiqueta }, u = mUnidad(c, f.def), q = numero(f.st.cant);
+    if (f.st.nou) return out.push({ ...base, cantidad: 0, unidad: u, origen: 'no_usada' });
+    if (!(q > 0)) return;
+    if (f.def.sin_lote) return out.push({ ...base, cantidad: q, unidad: u, origen: 'sin_lote' });
+    (f.st.lotes || []).forEach(l => out.push({ ...base, codigo: l.codigo, producto: l.producto, marca: l.marca, lote: l.lote, vencimiento: l.venc, cantidad: l.cant,
+      unidad: l.unidad || u, origen: l.fuera ? 'manual' : 'deposito', deposito: c.deposito, fefo: l.fuera ? null : !f.st.noFefo, ...(f.st.destino ? { destino: f.st.destino } : {}) }));
+  });
+  return out;
+}
+// lotes inventados para la vista previa del editor y el modo demo
+function depEjemplo() {
+  const sum = d => { const x = new Date(); x.setDate(x.getDate() + d); return localISO(x).slice(0, 10); };
+  const out = [];
+  camposMat(PL).forEach(c => (c.ingredientes || []).filter(i => !i.sin_lote).forEach((i, n) => [[40, 90], [500, 300]].forEach(([q, d], j) => {
+    const cod = (i.codigos || [])[0] || 'EJ-' + n, prod = String(i.buscar || i.etiqueta).split(',')[0].trim().toUpperCase();
+    if (!out.some(l => l.producto === prod && l.lote === `EJ${n}${j}`)) out.push({ codigo: cod, producto: prod, lote: `EJ${n}${j}`, venc: sum(d + n), cantidad: q, unidad: i.unidad || c.unidad || 'kg' });
+  })));
+  return { fecha: new Date().toISOString(), nombre: 'Ejemplo', lotes: out };
+}
+
 let ocultosCache = null;
 
 /* ---------- condiciones ---------- */
@@ -546,6 +845,7 @@ function ocultos() {
 // ids de campos que deciden alguna condición (al cambiar, se redibuja todo)
 const refs = () => {
   const cs = PL.esquema.campos || [], out = new Set(cs.filter(c => c.si && c.si.campo).map(c => c.si.campo));
+  cs.forEach(c => { if (c.tipo === 'materiales' && c.campo_receta) out.add(c.campo_receta); });
   const pend = [...out];
   while (pend.length) { const id = pend.pop(), d = cs.find(x => x.id === id); if (d && d.tipo === 'calculo') (d.operandos || []).forEach(o => { if (o && !out.has(o)) { out.add(o); pend.push(o); } }); }
   return out;
@@ -650,6 +950,7 @@ async function boot() {
     K = g.k; OFFLINE = true; PAQ_FECHA = g.fecha;
   }
   contarLocales().then(() => sincronizar());
+  precargarDepositos();
   if (P_COD) {
     // también por un código anterior: los QR impresos antes de un cambio de código siguen funcionando
     const cod = P_COD.toUpperCase();
@@ -773,8 +1074,11 @@ function iniciarFormulario() {
     if (c.tipo === 'tabla') {
       VAL[c.id] = c.filas && c.filas.length ? c.filas.map(f => ({ _fila: f })) : [{}];
     }
+    if (c.tipo === 'fecha' && c.hoy) VAL[c.id] = localISO(new Date()).slice(0, 10);
+    if (c.tipo === 'materiales') VAL[c.id] = { f: {}, x: [] };
   });
   renderFormulario();
+  refrescarMateriales();      // trae los lotes al día
   window.scrollTo(0, 0);
   timerReloj = setInterval(() => { if (!FECHA_MANUAL) actualizarMeta(); }, 30000);
 }
@@ -822,7 +1126,7 @@ function irPaso(d) {
     const n = contarErrores(errs);
     if (n) {
       renderCampos();
-      const f = document.querySelector('.f.err, .gi.err'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const f = document.querySelector('.mi.err, .gi.err') || document.querySelector('.f.err'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return alerta('Faltan datos', n === 1 ? 'Hay 1 dato para completar en este paso (marcado en rojo).' : `Hay ${n} datos para completar en este paso (marcados en rojo).`);
     }
   }
@@ -921,6 +1225,7 @@ function controlHTML(c, path) {
         </div>`).join('')
         + (libres ? `<button type="button" class="add" onclick="agregarFila('${path}')">+ Agregar fila</button>` : '');
     }
+    case 'materiales': return materialesHTML(c);
     case 'grilla': {
       const g = v || {}, vals = g.v || {}, obs = g.o || {};
       const escala = c.escala || [], opts = opcionesGrilla(c);
@@ -1023,6 +1328,7 @@ function validar(soloIds) {      // soloIds: Set de ids raíz a validar (un paso
       return;
     }
     const v = getVal(path);
+    if (c.tipo === 'materiales') return validarMateriales(c, errs);
     if (c.tipo === 'grilla') {
       const vals = (v && v.v) || {}, obs = (v && v.o) || {};
       let falta = 0;
@@ -1076,6 +1382,7 @@ function armarDatos(alertas) {
   (PL.esquema.campos || []).forEach(c => {
     if (c.tipo === 'seccion' || oc.has(c.id)) return;    // lo oculto por una condición no se guarda
     const v = VAL[c.id];
+    if (c.tipo === 'materiales') { datos[c.id] = datosMateriales(c); return; }
     if (c.tipo === 'grilla') {
       const g = v || {}, vals = {}, obs = {};
       (c.items || []).forEach(it => {
@@ -1120,7 +1427,7 @@ function guardar() {
   }
   renderCampos();
   if (nErr) {
-    const primero = document.querySelector('.f.err, .gi.err');
+    const primero = document.querySelector('.mi.err, .gi.err') || document.querySelector('.f.err');
     if (primero) primero.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return alerta(PREVIEW ? 'Vista previa · faltan datos' : 'Faltan datos', nErr === 1 ? 'Hay 1 dato para completar o corregir (marcado en rojo).' : `Hay ${nErr} datos para completar o corregir (marcados en rojo).`);
   }
@@ -1222,12 +1529,18 @@ function vistaGuardado(reg, estado) {
     ${estado === 'pendiente' ? '<div class="alert" style="text-align:left">No hay señal. El registro quedó guardado en este equipo y <b>se envía solo cuando vuelva la conexión</b>. No hace falta cargarlo de nuevo.</div>' : ''}
     ${tarde ? '<p><span class="pill w">Cargado fuera de término</span></p>' : ''}
     ${nAl ? `<p><span class="pill w">${nAl === 1 ? '1 valor fuera de rango' : nAl + ' valores fuera de rango'}</span></p>` : ''}
+    <div class="cods" id="cods"></div>
     <div style="display:grid;gap:10px;margin-top:20px">
       <button class="btn" onclick="vistaOperarios()">Completar otra vez esta planilla</button>
       ${P_COD ? '' : '<button class="btn sec2" onclick="vistaLista()">Elegir otra planilla</button>'}
     </div>
     <p class="lead" style="margin-top:16px;font-size:13px">Volviendo al inicio en <b id="cuenta">${seg}</b> s</p>
   </div></div>`;
+  // código de carga de cada tina (lo genera el servidor)
+  if (PL.esquema.carga && estado === 'enviado' && !DEMO) rpc('planillas_cargas_de', { p_registro: reg.id }).then(cs => {
+    const e = $('#cods'); if (!e || !cs || !cs.length) return;
+    seg = 30; e.innerHTML = cs.map(x => `<div><b>${esc(x.codigo)}</b><small>${esc(x.tina)}${x.sabor ? ' · ' + esc(x.sabor) : ''}</small></div>`).join('');
+  }).catch(e => console.warn('cargas', e));
   timerVuelta = setInterval(() => {
     seg--; const c = $('#cuenta'); if (c) c.textContent = seg;
     if (seg <= 0) { clearTimers(); P_COD ? vistaOperarios() : vistaLista(); }
@@ -1238,7 +1551,12 @@ function vistaGuardado(reg, estado) {
 /* ============================================================
    SALIR / MODALES
    ============================================================ */
-function hayDatos() { return tieneDato(VAL) || hayFirma(); }
+function hayDatos() {
+  const auto = new Set((PL.esquema.campos || []).filter(c => (c.tipo === 'fecha' && c.hoy)).map(c => c.id));   // la fecha propuesta no cuenta
+  const mat = camposMat(PL).some(c => { const v = VAL[c.id]; return v && (v.x.length || Object.values(v.f).some(s => s.nou || !vacio(s.cant))); });
+  const mats = new Set(camposMat(PL).map(c => c.id));
+  return mat || hayFirma() || tieneDato(Object.fromEntries(Object.entries(VAL).filter(([k]) => !auto.has(k) && !mats.has(k))));
+}
 function salirFormulario() {
   const salir = () => { pendiente = null; clearTimers(); vistaOperarios(); };
   if (!hayDatos()) return salir();
@@ -1277,6 +1595,7 @@ function previewPlanilla(pl, cli) {
   PL = pl;
   if (otra) { VAL = {}; FECHA_MANUAL = null; TURNO_MANUAL = null; }
   ERRS = {}; WARNS = {};
+  camposMat(PL).forEach(c => { mVal(c); cargarDeposito(c.deposito); });
   // conserva lo ya cargado; ajusta las filas fijas de las tablas a la definición actual
   (PL.esquema.campos || []).forEach(c => {
     if (c.tipo !== 'tabla') return;
