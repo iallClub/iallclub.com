@@ -190,7 +190,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-12-28a';
+const BUILD = '2026-12-28b';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -243,7 +243,7 @@ const TIPOS = {
   lote:        { n:'Lote',              d:'Código de lote' },
   tabla:       { n:'Tabla',             d:'Una fila por cámara, equipo o producto' },
   grilla:      { n:'Grilla de evaluación', d:'Muchos ítems con la misma escala; calcula el % de cumplimiento' },
-  calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide o saca % de varios números, de una fila o de una tabla; se calcula solo' },
+  calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide, saca % o usa una fórmula escrita; de una fila o de una tabla; se calcula solo' },
   materiales:  { n:'Materias primas de depósito', d:'Trae los lotes de un depósito por FEFO y descuenta lo usado' }
 };
 const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','fecha','hora','lote'];
@@ -251,9 +251,87 @@ const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','fe
 // origen: 'fila' (default) | 'columna' (una columna de una tabla anterior) | 'tabla' (todas las columnas numéricas de una tabla anterior).
 // Campos vacíos y ocultos quedan fuera de la cuenta. Se guarda en el registro como un número más.
 const OPS_CALC = [['suma', '+', 'suma de'], ['prom', 'Promedio', 'promedio de'], ['min', 'Mínimo', 'el más chico de'], ['max', 'Máximo', 'el más grande de'],
-  ['cant', 'Cantidad', 'cantidad de valores cargados'], ['mult', '×', 'multiplicado por'], ['resta', '−', 'menos'], ['div', '÷', 'dividido por'], ['pct', '%', 'porcentaje: primero sobre segundo']];
+  ['cant', 'Cantidad', 'cantidad de valores cargados'], ['mult', '×', 'multiplicado por'], ['resta', '−', 'menos'], ['div', '÷', 'dividido por'], ['pct', '%', 'porcentaje: primero sobre segundo'],
+  ['formula', 'Fórmula', 'escribís la cuenta completa']];
 const OPS_DOS = ['resta', 'div', 'pct'];                       // exactamente dos operandos
 const OPS_TABLA = [['suma', '+', 'suma'], ['prom', 'Promedio', 'promedio'], ['min', 'Mínimo', 'mínimo'], ['max', 'Máximo', 'máximo'], ['cant', 'Cantidad', 'cantidad de valores']];
+/* ---------- fórmula escrita (2026-12-28) ----------
+   Texto con números, + − × ÷ ( ) y campos entre corchetes: ([gancho_cuerpo] + 1.1*[espesor_tapa]) * 100
+   Se guarda con el nombre interno del campo (no se rompe si se le cambia el nombre visible).
+   El mismo intérprete está en el editor y en la pantalla de llenado: si se toca uno, tocar el otro. */
+const FX_CACHE = new Map();
+function compilarFormula(txt) {
+  txt = String(txt || '');
+  if (FX_CACHE.has(txt)) return FX_CACHE.get(txt);
+  const ids = [], toks = [];
+  let r;
+  try {
+    const re = /\s+|(\d+(?:[.,]\d+)?|[.,]\d+)|\[([^\[\]]*)\]|([-+*\/()−–×÷])|([\s\S])/g;
+    let m;
+    while ((m = re.exec(txt))) {
+      if (m[1]) toks.push({ n: Number(m[1].replace(',', '.')), t: m[1] });
+      else if (m[2] !== undefined) { const id = m[2].trim(); if (!id) throw 'hay corchetes vacíos'; if (!ids.includes(id)) ids.push(id); toks.push({ id, t: '[' + id + ']' }); }
+      else if (m[3]) toks.push({ o: ({ '−': '-', '–': '-', '×': '*', '÷': '/' })[m[3]] || m[3], t: m[3] });
+      else if (m[4]) throw m[4] === '[' || m[4] === ']' ? 'hay un corchete sin su par' : /[a-záéíóúñü]/i.test(m[4]) ? 'los campos van entre corchetes: tocá su botón para agregarlos' : `no se puede usar «${m[4]}»`;
+    }
+    if (!toks.length) throw 'está vacía';
+    let i = 0;
+    const es = o => toks[i] && toks[i].o === o;
+    const suma = () => { let a = prod(); while (es('+') || es('-')) { const o = toks[i++].o, x = a, y = prod(); a = o === '+' ? v => x(v) + y(v) : v => x(v) - y(v); } return a; };
+    const prod = () => { let a = signo(); while (es('*') || es('/')) { const o = toks[i++].o, x = a, y = signo(); a = o === '*' ? v => x(v) * y(v) : v => x(v) / y(v); } return a; };
+    const signo = () => { if (es('-')) { i++; const x = signo(); return v => -x(v); } if (es('+')) { i++; return signo(); } return valor(); };
+    const valor = () => {
+      const t = toks[i++];
+      if (!t) throw 'está incompleta al final';
+      if (t.n !== undefined) return () => t.n;
+      if (t.id !== undefined) return v => v[t.id];
+      if (t.o === '(') { const x = suma(); if (!es(')')) throw toks[i] ? `falta un signo antes de «${toks[i].t}»` : 'falta cerrar un paréntesis'; i++; return x; }
+      throw `falta un número o un campo antes de «${t.t}»`;
+    };
+    const f = suma();
+    if (i < toks.length) throw es(')') ? 'sobra un paréntesis de cierre' : `falta un signo antes de «${toks[i].t}»`;
+    r = { f, ids, error: null };
+  } catch (e) { r = { f: null, ids, error: typeof e === 'string' ? e : 'no se entiende' }; }
+  if (FX_CACHE.size > 300) FX_CACHE.clear();
+  FX_CACHE.set(txt, r);
+  return r;
+}
+// En pantalla los campos se ven por su nombre; al guardar, por su nombre interno.
+const fxNom = s => String(s || '').replace(/\[/g, '(').replace(/\]/g, ')').replace(/\s+/g, ' ').trim();
+const fxClave = s => fxNom(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function fxLista(c) {      // números anteriores del mismo nivel, que son los que puede usar
+  const l = ED.esq.campos.includes(c) ? ED.esq.campos : ((ED.esq.campos.find(x => (x.columnas || []).includes(c)) || {}).columnas || []);
+  return l.slice(0, Math.max(0, l.indexOf(c))).filter(x => esNumerico(x) && String(x.etiqueta || '').trim() && asegurarId(x));
+}
+function fxVer(c) {
+  const l = ED.esq.campos.concat(...ED.esq.campos.map(x => x.columnas || []));
+  return String(c.formula || '').replace(/\[([^\[\]]*)\]/g, (m, id) => { const d = l.find(x => x.id === id); return d && fxNom(d.etiqueta) ? '[' + fxNom(d.etiqueta) + ']' : m; });
+}
+function fxLeer(c, txt) {
+  const l = fxLista(c);
+  c.formula = txt.replace(/\[([^\[\]]*)\]/g, (m, n) => { const d = l.find(x => fxClave(x.etiqueta) === fxClave(n)) || l.find(x => x.id === n.trim()); return d ? '[' + d.id + ']' : m; });
+  c.operandos = compilarFormula(c.formula).ids.slice();
+}
+function fxError(c) {      // texto del problema, o null si está bien
+  const fx = compilarFormula(c.formula), l = fxLista(c);
+  const falta = fx.ids.find(id => !l.some(x => x.id === id));
+  if (falta) return `no hay un número llamado «${(fxVer({ formula: '[' + falta + ']' })).slice(1, -1)}» antes de este cálculo`;
+  if (fx.error) return fxVer({ formula: fx.error });
+  if (!fx.ids.length) return 'no usa ningún campo';
+  const rep = fx.ids.map(id => l.find(x => x.id === id)).find(d => l.filter(x => fxClave(x.etiqueta) === fxClave(d.etiqueta)).length > 1);
+  return rep ? `hay más de un número llamado «${rep.etiqueta}»: cambiale el nombre a uno` : null;
+}
+function fxEstado(c) {
+  const el = document.getElementById('fx-' + c._k); if (!el) return;
+  const e = String(c.formula || '').trim() ? fxError(c) : 'escribí la cuenta o armala con los botones';
+  el.textContent = e ? 'Fórmula: ' + e : '✓ Fórmula correcta';
+  el.style.color = e ? 'var(--warn-ink)' : 'var(--acc-dk)';
+}
+function fxInsertar(k, txt) {      // agrega en el lugar del cursor
+  const t = document.querySelector(`[data-k="${k}"][data-prop="__formula"]`); if (!t) return;
+  const a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
+  t.setRangeText(txt, a, b, 'end'); t.focus(); aplicar(t, false);
+}
 const esNumerico = c => c && (c.tipo === 'numero' || c.tipo === 'calculo');
 
 /* ============================================================
@@ -644,7 +722,7 @@ function difCampo(a, b, out, A, B) {
     const ca = condTexto(a.si, A), cb = condTexto(b.si, B);
     if (ca !== cb) out.push(!cb ? `${n} ya no tiene condición: se muestra siempre` : !ca ? `${n} ahora se muestra solo si ${cb}` : `${n}: la condición cambió a «solo si ${cb}»`);
   }
-  if (b.tipo === 'calculo' && (a.op !== b.op || (a.origen || 'fila') !== (b.origen || 'fila') || a.tabla !== b.tabla || a.columna !== b.columna || JSON.stringify(a.operandos || []) !== JSON.stringify(b.operandos || []))) out.push(`${n}: se cambió la fórmula`);
+  if (b.tipo === 'calculo' && (a.op !== b.op || (a.origen || 'fila') !== (b.origen || 'fila') || a.tabla !== b.tabla || a.columna !== b.columna || JSON.stringify(a.operandos || []) !== JSON.stringify(b.operandos || []) || (a.formula || '') !== (b.formula || ''))) out.push(`${n}: se cambió la fórmula`);
   if (b.tipo === 'conforme_nc' && !!a.si_nc !== !!b.si_nc) out.push(`${n}: ${b.si_nc ? 'ahora pide' : 'ya no pide'} un dato extra si es No conforme`);
   if (b.tipo === 'tabla') {
     difLista(a.filas, b.filas, 'la fila', n, out);
@@ -1053,6 +1131,7 @@ function renderCampos(focoK) {
   const cs = ED.esq.campos;
   $('#campos').innerHTML = cs.length ? cs.map((c, i) => campoEd(c, i, cs.length, null)).join('')
     : '<div class="card empty">Todavía no hay campos. Agregá el primero desde la lista de abajo.</div>';
+  document.querySelectorAll('[data-prop="__formula"]').forEach(x => { const d = KEYS[x.dataset.k]; if (d) fxEstado(d); });
   if (focoK) { const el = document.querySelector(`[data-k="${focoK}"][data-prop="etiqueta"]`); if (el) { el.focus(); el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
   enviarPreview();
 }
@@ -1084,7 +1163,15 @@ function campoEd(c, i, n, padreK) {
       const ops = c.operandos || [];
       const opts = (lst, val) => lst.map(([o, s, t]) => `<option value="${o}" title="${esc(t)}" ${val === o ? 'selected' : ''}>${esc(s)}${t && lst !== OPS_TABLA ? ' · ' + esc(t) : ''}</option>`).join('');
       let queCalcula;
-      if (origen === 'fila') {
+      if (origen === 'fila' && c.op === 'formula') {
+        const bot = (txt, ver) => `<button type="button" class="btn sec sm" data-fx="${esc(txt)}" onclick="fxInsertar('${k}',this.dataset.fx)">${esc(ver)}</button>`;
+        queCalcula = `<div class="fg"><label>Fórmula</label>
+            <textarea class="in" data-k="${k}" data-prop="__formula" spellcheck="false" style="font-family:var(--mono);font-size:14px;min-height:96px" placeholder="Ej.: ([Peso bruto] - [Tara]) * 1,5">${esc(fxVer(c))}</textarea>
+            <div class="hint" id="fx-${k}" style="font-weight:600"></div></div>
+          <div class="fg"><label>Tocá para agregar en la fórmula</label>
+            <div class="add-row" style="margin-bottom:6px">${previos.length ? previos.map(x => bot('[' + fxNom(x.etiqueta) + ']', x.etiqueta)).join('') : '<span class="hint">No hay números antes de este cálculo</span>'}</div>
+            <div class="add-row">${[[' + ', '+'], [' - ', '−'], [' * ', '×'], [' / ', '÷'], ['(', '('], [')', ')']].map(([a, b]) => bot(a, b)).join('')}</div></div>`;
+      } else if (origen === 'fila') {
         const filas = ops.map((id, j) => `<div style="display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:6px">
             <select class="in" data-k="${k}" data-prop="__calc_${j}"><option value="">${previos.length ? 'Elegí un número…' : 'No hay números antes'}</option>
               ${previos.map(x => `<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select>
@@ -1113,7 +1200,7 @@ function campoEd(c, i, n, padreK) {
           <div class="fg"><label>Decimales</label><select class="in" data-k="${k}" data-prop="decimales">${[0,1,2,3].map(d => `<option ${Number(c.decimales ?? 0) === d ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
           <div class="fg"><label>Mínimo aceptable</label>${inp('min', '—', 'number', 'step="any"')}</div>
           <div class="fg"><label>Máximo aceptable</label>${inp('max', '—', 'number', 'step="any"')}</div></div>
-        <div class="hint">El operario no lo carga: se calcula solo y queda guardado en el registro. Los campos vacíos no entran en la cuenta. Si el resultado queda fuera de mínimo y máximo, se marca en pantalla, pero el registro se guarda igual.</div>`; break;
+        <div class="hint">El operario no lo carga: se calcula solo y queda guardado en el registro. ${c.op === 'formula' && origen === 'fila' ? 'Si falta algún dato de la fórmula, no da resultado.' : 'Los campos vacíos no entran en la cuenta.'} Si el resultado queda fuera de mínimo y máximo, se marca en pantalla, pero el registro se guarda igual.</div>`; break;
     }
     case 'opcion': case 'multiple': body = `<div class="fg"><label>Opciones (una por línea)</label>${lineas('opciones', 'Amonio cuaternario\nHipoclorito')}</div>`; break;
     case 'conforme_nc': {
@@ -1235,16 +1322,21 @@ function aplicar(t, esChange) {
     if (!esChange) return;
     c.origen = t.value === 'fila' ? undefined : t.value;
     delete c.tabla; delete c.columna;
+    if (c.origen) delete c.formula;
     if (!c.origen) { c.op = OPS_CALC.some(x => x[0] === c.op) ? c.op : 'suma'; c.operandos = ['', '']; }
     else { c.op = OPS_TABLA.some(x => x[0] === c.op) ? c.op : 'suma'; delete c.operandos; }
     marcarSucio(); return renderCampos();
   }
   else if (prop === '__calc_op') {
     if (!esChange) return;
+    const antes = c.op;
     c.op = t.value;
+    if (c.op === 'formula') { c.formula = ''; c.operandos = []; if (!c.decimales) c.decimales = 2; }
+    else if (antes === 'formula') { delete c.formula; c.operandos = ['', '']; }
     if (OPS_DOS.includes(c.op)) { c.operandos = (c.operandos || []).slice(0, 2); while (c.operandos.length < 2) c.operandos.push(''); }
     marcarSucio(); return renderCampos();
   }
+  else if (prop === '__formula') { if (esChange) return; fxLeer(c, t.value); fxEstado(c); }
   else if (prop === '__calc_tabla') { if (!esChange) return; c.tabla = t.value || undefined; delete c.columna; marcarSucio(); return renderCampos(); }
   else if (prop === '__calc_columna') { if (!esChange) return; c.columna = t.value || undefined; marcarSucio(); return renderCampos(); }
   else if (/^__calc_\d+$/.test(prop)) {
@@ -1272,6 +1364,7 @@ function aplicar(t, esChange) {
   else if (['min', 'max', 'puntos'].includes(prop)) { c[prop] = t.value === '' ? undefined : Number(t.value); }
   else if (prop === 'decimales') { c[prop] = Number(t.value); }
   else { c[prop] = t.value; if (c[prop] === '' && prop !== 'etiqueta') c[prop] = undefined; }
+  if (prop === 'etiqueta') document.querySelectorAll('[data-prop="__formula"]').forEach(x => { const d = KEYS[x.dataset.k]; if (d) { x.value = fxVer(d); fxEstado(d); } });
   const f = document.getElementById('fld-' + k); if (f) f.classList.remove('bad');
   marcarSucio(); enviarPreview();
 }
@@ -1336,6 +1429,9 @@ function validar() {
         else if (c.origen === 'columna' && !(t.columnas || []).some(x => x.id === c.columna && esNumerico(x))) errs.push([c._k, `${nom}: elegí una columna numérica de la tabla`]);
         else if (c.origen === 'tabla' && !(t.columnas || []).some(esNumerico)) errs.push([c._k, `${nom}: la tabla no tiene columnas numéricas`]);
         if (!OPS_TABLA.some(x => x[0] === c.op)) errs.push([c._k, `${nom}: la operación no sirve para una tabla`]);
+      } else if (c.op === 'formula') {
+        const e = fxError(c);
+        if (e) errs.push([c._k, `${nom}: revisá la fórmula, ${e}`]);
       } else {
         const dos = OPS_DOS.includes(c.op), elegidos = ops.filter(Boolean);
         if (dos ? (ops.length !== 2 || elegidos.length !== 2) : elegidos.length < 1) errs.push([c._k, dos ? `${nom}: esta operación necesita exactamente dos números` : `${nom}: elegí al menos un número`]);
