@@ -190,7 +190,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-12-24a';
+const BUILD = '2026-12-28a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -243,7 +243,8 @@ const TIPOS = {
   lote:        { n:'Lote',              d:'Código de lote' },
   tabla:       { n:'Tabla',             d:'Una fila por cámara, equipo o producto' },
   grilla:      { n:'Grilla de evaluación', d:'Muchos ítems con la misma escala; calcula el % de cumplimiento' },
-  calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide o saca % de varios números, de una fila o de una tabla; se calcula solo' }
+  calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide o saca % de varios números, de una fila o de una tabla; se calcula solo' },
+  materiales:  { n:'Materias primas de depósito', d:'Trae los lotes de un depósito por FEFO y descuenta lo usado' }
 };
 const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','fecha','hora','lote'];
 // Cálculo (2026-12-21): operandos = lista de campos Número/Cálculo anteriores del mismo nivel (en una tabla: columnas de la misma fila).
@@ -652,6 +653,15 @@ function difCampo(a, b, out, A, B) {
     (a.columnas || []).filter(c => !ib.has(c.id)).forEach(c => out.push(`${n}: se eliminó la columna ${nomC(c)}`));
     (b.columnas || []).forEach(c => { const x = ia.get(c.id); if (x) difCampo(x, c, out); });
   }
+  if (b.tipo === 'materiales') {
+    const ia = new Map((a.ingredientes || []).map(g => [g.id, g])), ib = new Map((b.ingredientes || []).map(g => [g.id, g]));
+    (b.ingredientes || []).filter(g => !ia.has(g.id)).forEach(g => out.push(`${n}: se agregó «${g.etiqueta}»`));
+    (a.ingredientes || []).filter(g => !ib.has(g.id)).forEach(g => out.push(`${n}: se eliminó «${g.etiqueta}»`));
+    const sinN = g => JSON.stringify([g.etiqueta, g.buscar || '', g.excluir || '', g.codigos || [], (g.recetas || []).slice().sort(), g.unidad || '', !!g.sin_lote, !!g.elegir]);
+    (b.ingredientes || []).forEach(g => { const x = ia.get(g.id); if (x && sinN(x) !== sinN(g)) out.push(`${n}: se modificó «${g.etiqueta}»`); });
+    if ((a.deposito || '') !== (b.deposito || '')) out.push(`${n}: el depósito pasó de ${a.deposito || '—'} a ${b.deposito || '—'}`);
+    if ((a.campo_receta || '') !== (b.campo_receta || '')) out.push(`${n}: cambió el campo que define la receta`);
+  }
   if (b.tipo === 'grilla') {
     const ia = new Map((a.items || []).map(i => [i.id, i])), ib = new Map((b.items || []).map(i => [i.id, i]));
     (b.items || []).filter(i => !ia.has(i.id)).forEach(i => out.push(`${n}: se agregó el ítem «${i.etiqueta}»`));
@@ -799,11 +809,12 @@ function idsDe(esq) {
     if (c.si_nc && c.si_nc.id) out.push(c.si_nc.id);
     if (c.items) c.items.forEach(it => { if (it.id) out.push(it.id); });
     if (c.columnas) walk(c.columnas);
+    if (c.ingredientes) c.ingredientes.forEach(g => { if (g.id) out.push(g.id); });
   });
   walk(esq && esq.campos); return out;
 }
 // _k = clave local de edición (no se guarda). Marca campos, columnas, ítems y niveles de escala.
-function marcar(cs) { (cs || []).forEach(c => { c._k = 'k' + (++kseq); KEYS[c._k] = c; if (c.columnas) marcar(c.columnas); if (c.items) marcar(c.items); if (c.escala) marcar(c.escala); }); }
+function marcar(cs) { (cs || []).forEach(c => { c._k = 'k' + (++kseq); KEYS[c._k] = c; if (c.columnas) marcar(c.columnas); if (c.items) marcar(c.items); if (c.escala) marcar(c.escala); if (c.ingredientes) marcar(c.ingredientes); }); }
 function nuevoCampo(tipo) {
   const c = { tipo, etiqueta: '' };
   if (tipo === 'opcion' || tipo === 'multiple') c.opciones = ['Opción 1', 'Opción 2'];
@@ -816,6 +827,7 @@ function nuevoCampo(tipo) {
     c.items = [{ etiqueta: '' }];
     c.escala = [{ etiqueta: 'Cumple', puntos: 3 }, { etiqueta: 'Cumple parcialmente', puntos: 2 }, { etiqueta: 'No cumple', puntos: 1, obs: true }];
   }
+  if (tipo === 'materiales') { c.obligatorio = true; c.deposito = 'DC'; c.unidad = 'kg'; c.agregar_otros = true; c.ingredientes = [{ etiqueta: '' }]; }
   marcar([c]);
   return c;
 }
@@ -877,6 +889,7 @@ function cambiarTipo(c, nuevo) {
   if (viejo === 'grilla' && (c.items || []).some(it => String(it.etiqueta || '').trim())) perdidas.push('los ítems y la escala de la grilla');
   if (esOpc(viejo) && !esOpc(nuevo) && (c.opciones || []).length) perdidas.push('la lista de opciones');
   if (viejo === 'numero' && nuevo !== 'numero' && (c.min != null || c.max != null || c.unidad)) perdidas.push('la unidad y los límites');
+  if (viejo === 'materiales' && (c.ingredientes || []).some(g => String(g.etiqueta || '').trim())) perdidas.push('la lista de materias primas');
   const publicado = c.id && ED.publicadas.has(c.id);
 
   const hacer = () => {
@@ -914,7 +927,7 @@ function cambiarTipo(c, nuevo) {
 
 /* ---------- grilla: ítems y escala ---------- */
 function agregarSub(padreK, prop) {
-  const o = prop === 'items' ? { etiqueta: '' } : { etiqueta: '', puntos: 0 };
+  const o = prop === 'items' || prop === 'ingredientes' ? { etiqueta: '' } : { etiqueta: '', puntos: 0 };
   marcar([o]); (KEYS[padreK][prop] = KEYS[padreK][prop] || []).push(o);
   marcarSucio(); renderCampos(o._k);
 }
@@ -969,7 +982,8 @@ function renderEditor() {
           <select id="modo-sel" class="in" data-k="__esq" data-prop="modo">
             <option value="continuo" ${ED.esq.modo !== 'pasos' ? 'selected' : ''}>Todo en una pantalla</option>
             <option value="pasos" ${ED.esq.modo === 'pasos' ? 'selected' : ''}>Por pasos: cada sección en una pantalla</option></select>
-          <label class="chk"><input type="checkbox" data-k="__esq" data-prop="firma" ${ED.esq.firma !== false ? 'checked' : ''}> Pedir firma del operario al final</label></div>
+          <label class="chk"><input type="checkbox" data-k="__esq" data-prop="firma" ${ED.esq.firma !== false ? 'checked' : ''}> Pedir firma del operario al final</label>
+          ${ED.esq.carga ? '<div class="hint" style="flex-basis:100%">Esta planilla genera un <b>código de carga</b> por cada tina de destino, para vincularla con la línea.</div>' : ''}</div>
         <div id="campos"></div>
         <div class="card"><div class="lbl" style="margin-bottom:8px">Agregar campo</div><div class="typegrid">
           ${Object.entries(TIPOS).map(([t, x]) => `<button class="typebtn" onclick="agregarCampo('${t}')"><b>${x.n}</b><span>${x.d}</span></button>`).join('')}
@@ -1051,6 +1065,7 @@ function campoEd(c, i, n, padreK) {
   const lineas = (prop, ph) => `<textarea class="in" data-k="${k}" data-prop="${prop}" data-lines="1" placeholder="${ph}">${esc((c[prop] || []).join('\n'))}</textarea>`;
   let body = '';
   switch (c.tipo) {
+    case 'fecha': body = esCol ? '' : `<div class="fg">${chk('hoy', 'Proponer la fecha de hoy (el operario la puede cambiar)')}</div>`; break;
     case 'texto': body = `<div class="fg">${chk('multilinea', 'Texto largo (varias líneas)')}</div>`; break;
     case 'numero': body = `<div class="grid4">
         <div class="fg"><label>Unidad</label>${inp('unidad', '°C')}</div>
@@ -1119,6 +1134,32 @@ function campoEd(c, i, n, padreK) {
           <div class="add-row"><span class="lbl" style="align-self:center;margin:0">+ Columna:</span>
           ${TIPOS_COL.map(t => `<button class="btn sec sm" onclick="agregarColumna('${k}','${t}')">${TIPOS[t].n}</button>`).join('')}</div></div>`; break;
     }
+    case 'materiales': {
+      const gs = c.ingredientes || [], previos = ED.esq.campos.slice(0, i).filter(x => x.tipo === 'opcion' && asegurarId(x));
+      const ref = previos.find(x => x.id === c.campo_receta), ops = ref ? ref.opciones || [] : [];
+      const gi = (g, prop, ph) => `<input class="in" data-k="${g._k}" data-prop="${prop}" value="${esc(g[prop] ?? '')}" placeholder="${ph}">`;
+      body = `<div class="grid4"><div class="fg"><label>Depósito</label>${inp('deposito', 'DC', 'text', 'style="text-transform:uppercase"')}</div>
+          <div class="fg"><label>Unidad</label>${inp('unidad', 'kg')}</div>
+          <div class="fg" style="grid-column:span 2"><label>La receta depende de</label><select class="in" data-k="${k}" data-prop="__mat_receta"><option value="">Nada: se piden siempre todas</option>
+            ${previos.map(x => `<option value="${x.id}" ${x.id === c.campo_receta ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select></div></div>
+        <div class="fg">${chk('agregar_otros', 'El operario puede agregar otras materias primas del depósito')}</div>
+        <div class="lbl">Materias primas (${gs.length})</div>
+        <div class="items">${gs.map((g, j) => `<details class="card" style="margin:0 0 8px;padding:10px 12px" ${g._ab ? 'open' : ''} ontoggle="KEYS['${g._k}']._ab=this.open"><summary style="cursor:pointer"><b>${esc(g.etiqueta || '(sin nombre)')}</b>
+            <span class="hint">${g.sin_lote ? ' · sin lote' : ''}${ref ? ` · ${(g.recetas || []).length || 'todas las'}${(g.recetas || []).length ? ' de ' + ops.length : ''} recetas` : ''}</span></summary>
+          <div class="grid2" style="margin-top:10px"><div class="fg"><label>Nombre</label>${gi(g, 'etiqueta', 'Ej.: Azúcar')}</div>
+            <div class="fg"><label>Unidad (si es otra)</label>${gi(g, 'unidad', c.unidad || 'kg')}</div>
+            ${g.sin_lote ? '' : `<div class="fg"><label>Palabras que la identifican en el depósito</label>${gi(g, 'buscar', 'azucar')}<div class="hint">Alcanza con parte del nombre. Con coma, alternativas: neutro, cryocap</div></div>
+            <div class="fg"><label>Que no contenga</label>${gi(g, 'excluir', 'impalpable')}</div>
+            <div class="fg" style="grid-column:1/-1"><label>O códigos de artículo exactos (separados por coma)</label><input class="in" data-k="${g._k}" data-prop="__codigos" value="${esc((g.codigos || []).join(', '))}" placeholder="Si los ponés, se usan en lugar de las palabras"></div>`}</div>
+          <label class="chk"><input type="checkbox" data-k="${g._k}" data-prop="__sinlote" ${g.sin_lote ? 'checked' : ''}> No lleva lote (ej.: agua)</label>
+          ${g.sin_lote ? '' : `<label class="chk"><input type="checkbox" data-k="${g._k}" data-prop="elegir" ${g.elegir ? 'checked' : ''}> Puede ser más de un producto distinto: el operario elige cuál usó</label>`}
+          ${ref ? `<div class="lbl" style="margin-top:10px">Se usa en (sin marcar ninguna: en todas)</div><div class="cond-multi">${ops.map(o => `<label class="chk"><input type="checkbox" data-k="${g._k}" data-prop="__receta" data-v="${esc(o)}" ${(g.recetas || []).includes(o) ? 'checked' : ''}> ${esc(o)}</label>`).join('')}</div>` : ''}
+          <div class="add-row" style="margin-top:10px"><button class="ico" title="Subir" onclick="moverSub('${g._k}','${k}','ingredientes',-1)" ${j === 0 ? 'disabled' : ''}>↑</button>
+            <button class="ico" title="Bajar" onclick="moverSub('${g._k}','${k}','ingredientes',1)" ${j === gs.length - 1 ? 'disabled' : ''}>↓</button>
+            <button class="ico del" title="Quitar" onclick="quitarSub('${g._k}','${k}','ingredientes')">✕</button></div></details>`).join('')}</div>
+        <div class="add-row" style="margin:8px 0 10px"><button class="btn sec sm" onclick="agregarMP('${k}')">+ Materia prima</button></div>
+        <div class="hint">Los lotes salen del depósito, primero el que vence antes, y al guardar se descuenta lo usado.${c.tabla_destino ? ' Lo agregado se puede vincular a una de las tinas cargadas.' : ''}</div>`; break;
+    }
     case 'grilla': {
       const its = c.items || [], niv = c.escala || [];
       const flechas = (o, j, n, prop) => `<button class="ico" title="Subir" onclick="moverSub('${o._k}','${k}','${prop}',-1)" ${j === 0 ? 'disabled' : ''}>↑</button>
@@ -1185,6 +1226,11 @@ function aplicar(t, esChange) {
     marcarSucio(); return rerenderCampo(c);
   }
   else if (prop === '__tipo') { if (esChange) cambiarTipo(c, t.value); return; }
+  else if (prop === '__mat_receta') { if (!esChange) return; c.campo_receta = t.value || undefined; marcarSucio(); return renderCampos(); }
+  else if (prop === '__sinlote') { if (!esChange) return; c.sin_lote = t.checked || undefined; marcarSucio(); return renderCampos(); }
+  else if (prop === '__codigos') { const l = t.value.split(',').map(s => s.trim()).filter(Boolean); c.codigos = l.length ? l : undefined; }
+  else if (prop === '__receta') { if (!esChange) return; const s = new Set(c.recetas || []); t.checked ? s.add(t.dataset.v) : s.delete(t.dataset.v); c.recetas = s.size ? [...s] : undefined; }
+  else if (prop === 'deposito') { c.deposito = t.value.trim().toUpperCase() || undefined; }
   else if (prop === '__calc_origen') {
     if (!esChange) return;
     c.origen = t.value === 'fila' ? undefined : t.value;
@@ -1232,6 +1278,7 @@ function aplicar(t, esChange) {
 function marcarSucio() { if (!ED) return; ED.dirty = true; const s = $('#ed-state'); if (s) { s.textContent = 'Cambios sin guardar'; s.className = 'state dirty'; } }
 function rerenderCampo(c) { renderCampos(); }
 
+function agregarMP(k) { const g = { etiqueta: '', _ab: true }; marcar([g]); (KEYS[k].ingredientes = KEYS[k].ingredientes || []).push(g); marcarSucio(); renderCampos(g._k); }
 function calcAgregar(k) { const c = KEYS[k]; c.operandos = (c.operandos || []).concat(['']); marcarSucio(); renderCampos(); }
 function calcQuitar(k, j) {
   const c = KEYS[k]; c.operandos = (c.operandos || []).filter((_, x) => x !== j);
@@ -1263,6 +1310,7 @@ function asignarIds(campos) {
     if (!c.id) c.id = nuevo(c.etiqueta || c.tipo);
     if (c.si_nc && !c.si_nc.id) c.si_nc.id = nuevo((c.si_nc.etiqueta || 'accion') + '_' + c.id);
     if (c.items) c.items.forEach(it => { if (!it.id) it.id = nuevo(it.etiqueta || 'item'); });
+    if (c.ingredientes) c.ingredientes.forEach(g => { if (!g.id) g.id = nuevo('ing_' + (g.etiqueta || 'mp')); });
     if (c.columnas) walk(c.columnas);
   });
   walk(campos);
@@ -1312,6 +1360,15 @@ function validar() {
       const nombres = niv.map(n => String(n.etiqueta || '').trim().toLowerCase());
       if (new Set(nombres).size !== nombres.length || nombres.includes('n/a')) errs.push([c._k, `${nom}: los niveles de la escala deben tener nombres distintos (y no "N/A")`]);
     }
+    if (c.tipo === 'materiales') {
+      const gs = c.ingredientes || [], ref = cs.find(x => x.id && x.id === c.campo_receta);
+      if (!c.deposito) errs.push([c._k, `${nom}: indicá el código del depósito`]);
+      if (!gs.length && !c.agregar_otros) errs.push([c._k, `${nom}: no tiene materias primas`]);
+      if (gs.some(g => !String(g.etiqueta || '').trim())) errs.push([c._k, `${nom}: hay materias primas sin nombre`]);
+      gs.filter(g => g.etiqueta && !g.sin_lote && !(g.codigos || []).length && !String(g.buscar || '').trim()).forEach(g => errs.push([c._k, `${nom}: a «${g.etiqueta}» le faltan las palabras o los códigos para encontrarla`]));
+      if (c.campo_receta && (!ref || cs.indexOf(ref) >= cs.indexOf(c))) errs.push([c._k, `${nom}: la receta depende de un campo que ya no está antes que este`]);
+      else if (ref) gs.forEach(g => (g.recetas || []).filter(r => !(ref.opciones || []).includes(r)).forEach(r => errs.push([c._k, `${nom}: «${g.etiqueta}» usa la receta «${r}», que ya no existe en ${nomC(ref)}`])));
+    }
     if (!dentro && c.si) {
       const idx = cs.indexOf(c), ref = cs.find(x => x.id && x.id === c.si.campo);
       if (!c.si.campo) errs.push([c._k, `${nom}: elegí de qué campo depende la condición`]);
@@ -1320,6 +1377,12 @@ function validar() {
     }
   });
   walk(cs, false);
+  const cg = ED.esq.carga;   // código de carga: usa campos de esta planilla
+  if (cg) {
+    const t = cs.find(x => x.id === cg.tabla);
+    if (!t || t.tipo !== 'tabla' || !(t.columnas || []).some(x => x.id === cg.tina)) errs.push([null, 'El código de carga usa una tabla o columna que se quitó (tinas de destino)']);
+    if (!cs.some(x => x.id === cg.fecha)) errs.push([null, 'El código de carga usa una fecha de elaboración que se quitó']);
+  }
   return errs;
 }
 function previewEsquema() {   // copia con ids provisorios para que la vista previa pueda renderizar
@@ -1328,6 +1391,7 @@ function previewEsquema() {   // copia con ids provisorios para que la vista pre
   const walk = cs => cs.forEach(c => {
     if (!c.id) { let id; do { id = 'p' + (++n); } while (usados.has(id)); c.id = id; }
     if (c.si_nc && !c.si_nc.id) c.si_nc.id = 'p' + (++n) + '_nc';
+    if (c.ingredientes) c.ingredientes.forEach(g => { if (!g.id) g.id = 'p' + (++n) + '_g'; if (!g.etiqueta) g.etiqueta = '(sin nombre)'; });
     if (c.items) c.items.forEach(it => { if (!it.id) it.id = 'p' + (++n) + '_it'; if (!it.etiqueta) it.etiqueta = '(ítem sin nombre)'; });
     if (!c.etiqueta) c.etiqueta = c.tipo === 'seccion' ? '(sección sin título)' : '(campo sin nombre)';
     if (c.columnas) walk(c.columnas);
