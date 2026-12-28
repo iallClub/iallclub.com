@@ -210,7 +210,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
      conforme_nc    → datos[id] = 'C' | 'NC', y datos[si_nc.id] = texto
      tabla          → datos[id] = [{ _fila:'Cámara 1', col1:…, col2:… }, …]
      grilla         → datos[id] = { valores:{item:'Cumple'…}, observaciones:{item:'…'}, puntaje, maximo, porcentaje }
-     calculo        → datos[id] = número calculado (A op B), o null si falta algún número
+     calculo        → datos[id] = número calculado (operación o fórmula), o null si falta algún número
      materiales     → datos[id] = [{ ingrediente, codigo, producto, lote, vencimiento, cantidad, unidad, origen, fefo }, …]
      datos._alertas = [{ campo, valor, min, max }]  (números fuera de rango)
      planilla.control = { elaboro, reviso, aprobo } (sectores de la versión, para mostrar)
@@ -223,7 +223,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-12-28b';
+const BUILD = '2026-12-28c';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -461,6 +461,62 @@ function aplicarOperacion(op, nums, decimales) {
   const f = Math.pow(10, Number(decimales ?? 0));
   return Math.round(r * f) / f;
 }
+/* ---------- fórmula escrita (2026-12-28) ----------
+   Texto con números, + − × ÷ ( ) y campos entre corchetes: ([gancho_cuerpo] + 1.1*[espesor_tapa]) * 100
+   Se guarda con el nombre interno del campo (no se rompe si se le cambia el nombre visible).
+   El mismo intérprete está en el editor y en la pantalla de llenado: si se toca uno, tocar el otro. */
+const FX_CACHE = new Map();
+function compilarFormula(txt) {
+  txt = String(txt || '');
+  if (FX_CACHE.has(txt)) return FX_CACHE.get(txt);
+  const ids = [], toks = [];
+  let r;
+  try {
+    const re = /\s+|(\d+(?:[.,]\d+)?|[.,]\d+)|\[([^\[\]]*)\]|([-+*\/()−–×÷])|([\s\S])/g;
+    let m;
+    while ((m = re.exec(txt))) {
+      if (m[1]) toks.push({ n: Number(m[1].replace(',', '.')), t: m[1] });
+      else if (m[2] !== undefined) { const id = m[2].trim(); if (!id) throw 'hay corchetes vacíos'; if (!ids.includes(id)) ids.push(id); toks.push({ id, t: '[' + id + ']' }); }
+      else if (m[3]) toks.push({ o: ({ '−': '-', '–': '-', '×': '*', '÷': '/' })[m[3]] || m[3], t: m[3] });
+      else if (m[4]) throw m[4] === '[' || m[4] === ']' ? 'hay un corchete sin su par' : /[a-záéíóúñü]/i.test(m[4]) ? 'los campos van entre corchetes: tocá su botón para agregarlos' : `no se puede usar «${m[4]}»`;
+    }
+    if (!toks.length) throw 'está vacía';
+    let i = 0;
+    const es = o => toks[i] && toks[i].o === o;
+    const suma = () => { let a = prod(); while (es('+') || es('-')) { const o = toks[i++].o, x = a, y = prod(); a = o === '+' ? v => x(v) + y(v) : v => x(v) - y(v); } return a; };
+    const prod = () => { let a = signo(); while (es('*') || es('/')) { const o = toks[i++].o, x = a, y = signo(); a = o === '*' ? v => x(v) * y(v) : v => x(v) / y(v); } return a; };
+    const signo = () => { if (es('-')) { i++; const x = signo(); return v => -x(v); } if (es('+')) { i++; return signo(); } return valor(); };
+    const valor = () => {
+      const t = toks[i++];
+      if (!t) throw 'está incompleta al final';
+      if (t.n !== undefined) return () => t.n;
+      if (t.id !== undefined) return v => v[t.id];
+      if (t.o === '(') { const x = suma(); if (!es(')')) throw toks[i] ? `falta un signo antes de «${toks[i].t}»` : 'falta cerrar un paréntesis'; i++; return x; }
+      throw `falta un número o un campo antes de «${t.t}»`;
+    };
+    const f = suma();
+    if (i < toks.length) throw es(')') ? 'sobra un paréntesis de cierre' : `falta un signo antes de «${toks[i].t}»`;
+    r = { f, ids, error: null };
+  } catch (e) { r = { f: null, ids, error: typeof e === 'string' ? e : 'no se entiende' }; }
+  if (FX_CACHE.size > 300) FX_CACHE.clear();
+  FX_CACHE.set(txt, r);
+  return r;
+}
+// Con fórmula, si falta cualquiera de los datos que usa (vacío, inválido u oculto) no hay resultado.
+function calcularFormula(c, base, hs, ps, prof) {
+  const fx = compilarFormula(c.formula);
+  if (fx.error) return null;
+  const vals = {};
+  for (const id of fx.ids) {
+    const v = valorOperando(id, base, hs, ps, prof);
+    if (typeof v !== 'number' || !isFinite(v)) return null;
+    vals[id] = v;
+  }
+  const r = fx.f(vals);
+  if (!isFinite(r)) return null;
+  const f = Math.pow(10, Number(c.decimales ?? 0));
+  return Math.round(r * f) / f;
+}
 function calcularColumna(c) {
   const t = (PL.esquema.campos || []).find(x => x.id === c.tabla);
   if (!t || t.tipo !== 'tabla') return null;
@@ -478,6 +534,7 @@ function calcular(c, path, prof) {
   if ((prof || 0) > 10) return null;
   if (c.origen === 'columna' || c.origen === 'tabla') return calcularColumna(c);
   const ps = path.split('.'), base = ps.slice(0, -1), hs = hermanos(path);
+  if (c.op === 'formula') return calcularFormula(c, base, hs, ps, prof);
   const ids = (c.operandos || []).filter(Boolean);
   const dos = OPS_DOS_LL.includes(c.op);
   if (dos && (ids.length !== 2 || (c.operandos || []).length !== 2)) return null;
@@ -507,6 +564,7 @@ function formulaTxt(c, path) {
     const col = t && (t.columnas || []).find(x => x.id === c.columna);
     return `${ETQ_CALC[c.op] || c.op} de ${c.origen === 'columna' ? (col ? col.etiqueta : '?') : 'todas las columnas numéricas'} en ${t ? t.etiqueta : '?'}`;
   }
+  if (c.op === 'formula') return String(c.formula || '').replace(/\[([^\[\]]*)\]/g, (_, id) => nom(id.trim())).replace(/\s*\*\s*/g, ' × ').replace(/\s*\/\s*/g, ' ÷ ');
   if (OPS_DOS_LL.includes(c.op)) return `${nom(ops[0])} ${c.op === 'resta' ? '−' : '÷'} ${nom(ops[1])}${c.op === 'pct' ? ' × 100' : ''}`;
   return `${ETQ_CALC[c.op] || 'Suma'} de ${ops.map(nom).join(', ')}`;
 }
