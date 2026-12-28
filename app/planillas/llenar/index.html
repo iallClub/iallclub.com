@@ -165,10 +165,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
 /* materias primas de depósito */
 .mi{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--soft);scroll-margin-top:90px}
 .mi.err{border-color:var(--bad);background:#fff;box-shadow:0 0 0 3px var(--bad-bg)}
-.mi.nou{opacity:.75}
-.mi-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px} .mi.nou .mi-h{margin:0}
-.nu{min-height:40px;border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:6px 12px;font-weight:600;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
-.nu.on{background:var(--faint);border-color:var(--faint);color:#fff}
+.mi-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 .mi-l{margin-top:8px} .mt{margin-top:8px}
 .ml{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
 .ml small{display:block;color:var(--muted);font-size:13px} .ml-q{font:600 15px var(--mono);white-space:nowrap}
@@ -226,7 +223,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-12-28a';
+const BUILD = '2026-12-28b';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -536,9 +533,9 @@ function pintarFueraCalc(o, c, p) {
    El operario carga la cantidad y el sistema asigna los lotes del depósito por FEFO.
    Definición: { deposito, unidad, campo_receta, agregar_otros, tabla_destino, columna_destino,
                  ingredientes:[{ id, etiqueta, buscar, excluir, codigos, recetas, unidad, sin_lote, elegir }] }
-   En pantalla: VAL[id] = { f:{ <ingrediente>:{ cant, nou, man, lotes:[…] } }, x:[ { k, etiqueta, codigos, cant, … } ] }
+   En pantalla: VAL[id] = { f:{ <ingrediente>:{ cant, man, lotes:[…] } }, x:[ { k, etiqueta, codigos, cant, … } ] }
    Se guarda:   datos[id] = [{ ingrediente, codigo, producto, marca, lote, vencimiento, cantidad, unidad, origen, fefo, destino }]
-     origen: 'deposito' (descuenta stock) · 'manual' (lote no listado) · 'sin_lote' · 'no_usada'
+     origen: 'deposito' (descuenta stock) · 'manual' (lote no listado) · 'sin_lote'
    ============================================================ */
 let DEPS = {};             // depósito → { fecha, lotes, nombre, local, error }
 let MX = null;             // ventana de lotes abierta
@@ -624,7 +621,7 @@ function mReasignar() {
   filas.filter(f => !f.st.man).forEach(f => {
     f.st.lotes = []; f.st.falta = 0;
     let q = numero(f.st.cant);
-    if (f.def.sin_lote || f.st.nou || !(q > 0) || mFaltaArt(f.c, f)) return;
+    if (f.def.sin_lote || !(q > 0) || mFaltaArt(f.c, f)) return;
     for (const l of mCandidatos(f.c, f.def, mArt(f.c, f))) {
       if (q <= 0.0005) break;
       const hay = libre[f.c.deposito + mClave(l)] || 0;
@@ -645,7 +642,6 @@ function mReasignar() {
 function mLotesHTML(c, f) {
   const { st, def } = f, u = mUnidad(c, def), q = numero(st.cant);
   if (def.sin_lote) return '';
-  if (st.nou) return '';
   if (mFaltaArt(c, f)) return '<div class="ml sug">Elegí cuál usaste para ver sus lotes.</div>';
   const cand = mCandidatos(c, def, mArt(c, f)), malU = cand.filter(l => !mUnidadOk(c, def, l));
   const out = (st.lotes || []).map(l => `<div class="ml"><span><b>${esc(l.lote || 's/lote')}</b> · vence ${mFecha(l.venc)}<small>${esc(l.producto)}${l.marca ? ' · ' + esc(l.marca) : ''}</small></span>
@@ -664,14 +660,14 @@ function mLotesHTML(c, f) {
 function mFilaHTML(c, f) {
   const { st, def, k } = f, e = ERRS[`${c.id}.${k}`], u = f.extra && !def.unidad ? (((st.lotes || [])[0] || {}).unidad || '') : mUnidad(c, def);
   const tinas = f.extra && c.tabla_destino ? [...new Set((VAL[c.tabla_destino] || []).map(r => r[c.columna_destino]).filter(Boolean))] : [];
-  return `<div class="mi${e ? ' err' : ''}${st.nou ? ' nou' : ''}" id="w-${c.id}.${k}">
+  return `<div class="mi${e ? ' err' : ''}" id="w-${c.id}.${k}">
     <div class="mi-h"><b>${esc(def.etiqueta)}</b>${f.extra ? `<button type="button" class="rm" onclick="mQuitar('${c.id}','${k}')">Quitar</button>`
-      : `<button type="button" class="nu${st.nou ? ' on' : ''}" onclick="mNoUsada('${c.id}','${k}')">${st.nou ? '✓ No se usó' : 'No se usó'}</button>`}</div>
-    ${st.nou ? '' : `<div class="num"><input class="in" type="text" inputmode="decimal" placeholder="0" value="${esc(st.cant ?? '')}" aria-label="${esc(def.etiqueta)}" oninput="mCant('${c.id}','${k}',this.value)">
+      : ''}</div>
+    <div class="num"><input class="in" type="text" inputmode="decimal" placeholder="0" value="${esc(st.cant ?? '')}" aria-label="${esc(def.etiqueta)}" oninput="mCant('${c.id}','${k}',this.value)">
       <span class="u">${esc(u)}</span></div>
     ${!def.sin_lote && mArticulos(c, def).length > 1 ? `<select class="in mt" aria-label="Artículo de ${esc(def.etiqueta)}" onchange="mArticulo('${c.id}','${k}',this.value)"><option value="">¿Cuál usaste?</option>${mArticulos(c, def).map(([cod, p]) => `<option value="${esc(cod)}" ${cod === (st.man ? ((st.lotes || [])[0] || {}).codigo : st.art) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>` : ''}
     ${tinas.length > 1 ? `<select class="in mt" aria-label="Tina" onchange="mTina('${c.id}','${k}',this.value)"><option value="">Todas las tinas</option>${tinas.map(t => `<option ${t === st.destino ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}
-    <div class="mi-l" id="ml-${c.id}-${k}">${mLotesHTML(c, f)}</div>`}
+    <div class="mi-l" id="ml-${c.id}-${k}">${mLotesHTML(c, f)}</div>
     ${e ? `<div class="msg e">${esc(e)}</div>` : ''}</div>`;
 }
 function materialesHTML(c) {
@@ -681,7 +677,7 @@ function materialesHTML(c) {
   const av = !d ? '<div class="ml sug">Buscando los lotes del depósito…</div>'
     : d.error ? `<div class="alert">No se pudieron leer los lotes del depósito (${esc(d.error)}). Podés cargar los lotes a mano.</div>`
     : d.local ? `<div class="alert">Sin señal: se usan los lotes guardados el ${esc(fmtDT(new Date(d.fecha)))}.</div>` : '';
-  return av + mFilas(c).map(f => mFilaHTML(c, f)).join('')
+  return av + ((c.ingredientes || []).length ? '<div class="help" style="margin:0 0 10px">Lo que no usaste, dejalo vacío.</div>' : '') + mFilas(c).map(f => mFilaHTML(c, f)).join('')
     + (c.agregar_otros ? `<button type="button" class="add" onclick="mAgregar('${c.id}')">+ Agregar ${(c.ingredientes || []).length ? 'otra materia prima' : 'del depósito'}</button>` : '');
 }
 const mCampo = id => (PL.esquema.campos || []).find(c => c.id === id);
@@ -697,7 +693,6 @@ function mCant(id, k, v) {
 }
 function mArticulo(id, k, v) { const s = mFila(id, k).st; s.art = v || null; s.man = false; delete ERRS[`${id}.${k}`]; rerender(id); }
 function mTina(id, k, v) { mFila(id, k).st.destino = v || null; }
-function mNoUsada(id, k) { const s = mFila(id, k).st; const on = !s.nou; Object.assign(s, { nou: on, cant: '', man: false, lotes: [] }); delete ERRS[`${id}.${k}`]; rerender(id); }
 function mQuitar(id, k) { const v = VAL[id]; v.x = v.x.filter(x => x.k !== k); delete ERRS[`${id}.${k}`]; rerender(id); }
 
 /* ---------- ventana: elegir lotes / agregar materia prima ---------- */
@@ -759,7 +754,7 @@ function mAceptar() {
     lotes.push({ codigo: null, producto: MX.man.prod.trim() || f.def.etiqueta, marca: null, lote: MX.man.lote.trim().toUpperCase(), venc: MX.man.venc, unidad: f ? mUnidad(c, f.def) : '', cant: m3(q), fuera: true });
   } else if (MX.man.lote.trim()) return err('Lote no listado: falta la cantidad');
   if (!lotes.length) return err('Poné la cantidad de al menos un lote');
-  const poner = (st, ls) => { Object.assign(st, { lotes: ls, man: true, nou: false, falta: 0, cant: String(m3(ls.reduce((s, l) => s + l.cant, 0))).replace('.', ',') }); };
+  const poner = (st, ls) => { Object.assign(st, { lotes: ls, man: true, falta: 0, cant: String(m3(ls.reduce((s, l) => s + l.cant, 0))).replace('.', ',') }); };
   if (f) { poner(f.st, lotes); delete ERRS[`${MX.id}.${MX.k}`]; }
   else {                    // una fila nueva por artículo
     const g = {}; lotes.forEach(l => (g[l.codigo || 'x' + l.producto] = g[l.codigo || 'x' + l.producto] || []).push(l));
@@ -777,8 +772,7 @@ function validarMateriales(c, errs) {
   const fs = mFilas(c); let usadas = 0;
   fs.forEach(f => {
     const p = `${c.id}.${f.k}`, q = numero(f.st.cant);
-    if (f.st.nou) return;
-    if (q === null) { if (c.obligatorio || f.extra) errs[p] = 'Cargá la cantidad o tocá «No se usó»'; return; }
+    if (q === null) { if (f.extra) errs[p] = 'Cargá la cantidad o tocá «Quitar»'; return; }   // vacío = no se usó: no se registra
     if (isNaN(q) || q <= 0) { errs[p] = 'Ingresá un número mayor que cero'; return; }
     usadas++;
     if (mFaltaArt(c, f)) { errs[p] = 'Elegí cuál usaste'; return; }
@@ -791,7 +785,6 @@ function datosMateriales(c) {
   const out = [];
   mFilas(c).forEach(f => {
     const base = { ingrediente: f.def.etiqueta }, u = mUnidad(c, f.def), q = numero(f.st.cant);
-    if (f.st.nou) return out.push({ ...base, cantidad: 0, unidad: u, origen: 'no_usada' });
     if (!(q > 0)) return;
     if (f.def.sin_lote) return out.push({ ...base, cantidad: q, unidad: u, origen: 'sin_lote' });
     (f.st.lotes || []).forEach(l => out.push({ ...base, codigo: l.codigo, producto: l.producto, marca: l.marca, lote: l.lote, vencimiento: l.venc, cantidad: l.cant,
@@ -1553,7 +1546,7 @@ function vistaGuardado(reg, estado) {
    ============================================================ */
 function hayDatos() {
   const auto = new Set((PL.esquema.campos || []).filter(c => (c.tipo === 'fecha' && c.hoy)).map(c => c.id));   // la fecha propuesta no cuenta
-  const mat = camposMat(PL).some(c => { const v = VAL[c.id]; return v && (v.x.length || Object.values(v.f).some(s => s.nou || !vacio(s.cant))); });
+  const mat = camposMat(PL).some(c => { const v = VAL[c.id]; return v && (v.x.length || Object.values(v.f).some(s => !vacio(s.cant))); });
   const mats = new Set(camposMat(PL).map(c => c.id));
   return mat || hayFirma() || tieneDato(Object.fromEntries(Object.entries(VAL).filter(([k]) => !auto.has(k) && !mats.has(k))));
 }
