@@ -381,14 +381,23 @@ function mantVerSolicitud(id){
   document.getElementById('mant-modal').classList.add('open');
 }
 
+// Número de OT: siguiente al mayor existente, consultado al momento (contar las cargadas repetía números)
+async function mantNumeroOT(){
+  const l=await api(`mant_ordenes?cliente_id=eq.${CLIENT_ID}&order=created_at.desc&limit=1000&select=codigo`);
+  const max=l.reduce((m,o)=>{const x=/^OT-MA-(\d{1,6})$/.exec(o.codigo||'');return x?Math.max(m,+x[1]):m},0);
+  return 'OT-MA-'+String(max+1).padStart(3,'0');
+}
 async function mantGenerarOT(solicitudId){
   const responsable=document.getElementById('ot-responsable').value.trim();
   if(!responsable){toast('Ingresá el responsable','error');return}
   const repuestos=document.getElementById('ot-repuestos').value.trim();
   const obs=document.getElementById('ot-obs').value.trim();
-  const codigoOT='OT-MA-'+String(mantOrdenes.length+1).padStart(3,'0');
   try{
-    await api('mant_ordenes?select=*','POST',{cliente_id:CLIENT_ID,solicitud_id:solicitudId,codigo:codigoOT,responsable,repuestos,observaciones:obs,estado:'en_proceso',fecha_inicio:new Date().toISOString()});
+    let codigoOT=await mantNumeroOT();
+    const[ot]=await api('mant_ordenes?select=*','POST',{cliente_id:CLIENT_ID,solicitud_id:solicitudId,codigo:codigoOT,responsable,repuestos,observaciones:obs,estado:'en_proceso',fecha_inicio:new Date().toISOString()});
+    // Si otra persona generó una OT en el mismo instante, la segunda toma el número siguiente
+    const iguales=await api(`mant_ordenes?cliente_id=eq.${CLIENT_ID}&codigo=eq.${codigoOT}&order=created_at.asc&select=id`);
+    if(ot&&iguales.length>1&&iguales[0].id!==ot.id){codigoOT=await mantNumeroOT();await api(`mant_ordenes?id=eq.${ot.id}`,'PATCH',{codigo:codigoOT})}
     await api(`mant_solicitudes?id=eq.${solicitudId}`,'PATCH',{estado:'en_proceso'});
     toast('✅ '+codigoOT+' generada');mantCloseModal();await mantLoadData(CLIENT_ID);
   }catch(e){toast('Error: '+e.message,'error')}
@@ -488,7 +497,7 @@ async function mantEliminarPoem(id){
   try{await api(`mant_poems?id=eq.${id}`,'DELETE');toast('POEM eliminado');await mantLoadPoems(CLIENT_ID);mantRenderPoems()}catch(e){toast('Error: '+e.message,'error')}
 }
 
-// ══ PLAN PREVENTIVO RECURRENTE · BUILD 2026-12-28a ══
+// ══ PLAN PREVENTIVO RECURRENTE · BUILD 2026-12-28b ══
 // Fechas del plan: se tratan como texto YYYY-MM-DD (new Date() las corría un día en Argentina)
 const PLAN_CONTROL=['diario','semanal'];           // se registran como lista de control, sin pedido en el Kanban
 const PLAN_DIAS_AVISO=7;                            // recurrentes: el pedido se crea 7 días antes
@@ -726,7 +735,8 @@ async function mantGuardarItemPlan(){
   try{await api('mant_plan?select=*','POST',{cliente_id:CLIENT_ID,fecha_programada:fecha,equipo_nombre,equipo_numero,sector,tarea,frecuencia,solicitud_creada:false,...(rec?{recurrente:true,fecha_inicio:fecha}:{})});toast('✅ Tarea agregada');mantCloseModal();await mantLoadData(CLIENT_ID);mantSetTab('plan')}catch(e){toast('Error: '+e.message,'error')}
 }
 async function mantEliminarPlanItem(id){
-  if(!confirm('¿Eliminar esta tarea?'))return;
+  const clave=prompt('🔐 Clave de eliminación:');if(clave===null)return;if(!(await iallCheckClave('eliminar',clave))){toast('Clave incorrecta','error');return}
+  if(!confirm('¿Eliminar esta tarea del plan?'))return;
   try{await api(`mant_plan?id=eq.${id}`,'DELETE');toast('Tarea eliminada');await mantLoadPlan(CLIENT_ID);mantRenderPlan()}catch(e){toast('Error: '+e.message,'error')}
 }
 
