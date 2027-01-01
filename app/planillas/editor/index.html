@@ -74,6 +74,9 @@ textarea.in{min-height:72px;resize:vertical}
 .pv{position:sticky;top:84px}
 .pv-frame{width:100%;height:calc(100vh - 140px);min-height:520px;border:1px solid var(--line);border-radius:22px;background:var(--bg);box-shadow:0 8px 24px rgba(16,32,28,.08)}
 .pv-t{font:600 12px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--faint);margin-bottom:8px;display:flex;justify-content:space-between}
+.pv-b{border:0;background:none;color:var(--acc-dk);font:600 13px 'DM Sans',sans-serif;text-transform:none;letter-spacing:0;text-decoration:underline;cursor:pointer;padding:0}
+.pv.grande{position:fixed !important;inset:12px;top:12px;z-index:30;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;display:flex !important;flex-direction:column;box-shadow:0 0 0 100vmax rgba(16,32,28,.45)}
+.pv.grande .pv-frame{flex:1;height:auto;min-height:0}
 .mtabs{display:none}
 .fld{background:var(--card);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;overflow:hidden}
 .fld.sec-f{border-left:4px solid var(--acc)}
@@ -190,7 +193,7 @@ textarea.in{min-height:72px;resize:vertical}
      - una versión publicada no se edita: Editar crea un borrador de la siguiente.
      - el nombre interno (id) de cada campo se asigna al guardar y no cambia más.
    ============================================================ */
-const BUILD = '2026-12-28b';
+const BUILD = '2026-12-30a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 const LLENAR_URL = location.origin + '/app/planillas/llenar/';
@@ -246,7 +249,7 @@ const TIPOS = {
   calculo:     { n:'Cálculo',           d:'Suma, promedia, resta, divide, saca % o usa una fórmula escrita; de una fila o de una tabla; se calcula solo' },
   materiales:  { n:'Materias primas de depósito', d:'Trae los lotes de un depósito por FEFO y descuenta lo usado' }
 };
-const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','fecha','hora','lote'];
+const TIPOS_COL = ['texto','numero','calculo','conforme_nc','si_no','opcion','multiple','fecha','hora','lote'];
 // Cálculo (2026-12-21): operandos = lista de campos Número/Cálculo anteriores del mismo nivel (en una tabla: columnas de la misma fila).
 // origen: 'fila' (default) | 'columna' (una columna de una tabla anterior) | 'tabla' (todas las columnas numéricas de una tabla anterior).
 // Campos vacíos y ocultos quedan fuera de la cuenta. Se guarda en el registro como un número más.
@@ -724,6 +727,7 @@ function difCampo(a, b, out, A, B) {
   }
   if (b.tipo === 'calculo' && (a.op !== b.op || (a.origen || 'fila') !== (b.origen || 'fila') || a.tabla !== b.tabla || a.columna !== b.columna || JSON.stringify(a.operandos || []) !== JSON.stringify(b.operandos || []) || (a.formula || '') !== (b.formula || ''))) out.push(`${n}: se cambió la fórmula`);
   if (b.tipo === 'conforme_nc' && !!a.si_nc !== !!b.si_nc) out.push(`${n}: ${b.si_nc ? 'ahora pide' : 'ya no pide'} un dato extra si es No conforme`);
+  if (!!a.cuadricula !== !!b.cuadricula) out.push(`${n}: ${b.cuadricula ? 'ahora se ve' : 'ya no se ve'} como cuadrícula`);
   if (b.tipo === 'tabla') {
     difLista(a.filas, b.filas, 'la fila', n, out);
     const ia = new Map((a.columnas || []).map(c => [c.id, c])), ib = new Map((b.columnas || []).map(c => [c.id, c]));
@@ -1067,7 +1071,7 @@ function renderEditor() {
           ${Object.entries(TIPOS).map(([t, x]) => `<button class="typebtn" onclick="agregarCampo('${t}')"><b>${x.n}</b><span>${x.d}</span></button>`).join('')}
         </div></div>
       </div>
-      <div class="pv"><div class="pv-t"><span>Vista previa · así lo ve el operario</span></div>
+      <div class="pv"><div class="pv-t"><span>Vista previa</span><button type="button" class="pv-b" id="pv-b" onclick="verGrande()">Ver en tamaño PC / tablet</button></div>
         <iframe id="pv" class="pv-frame" src="${LLENAR_URL}?preview=1"></iframe></div>
     </div>
   </div>`;
@@ -1125,6 +1129,11 @@ async function confirmarCambioCodigo() {
   } catch (e) { console.error(e); $('#cc-ok').disabled = false; err.textContent = errMsg(e); }
 }
 
+// agranda la vista previa sin recargarla (la cuadrícula se ve desde 640 px de ancho)
+function verGrande() {
+  const g = document.querySelector('.pv').classList.toggle('grande');
+  $('#pv-b').textContent = g ? 'Cerrar vista grande' : 'Ver en tamaño PC / tablet';
+}
 function modoMovil(m) { ED.modo = m; $('#ed').className = 'ed m-' + m; document.querySelectorAll('.mtabs .tab').forEach((b, i) => b.classList.toggle('on', (i === 0) === (m === 'campos'))); }
 
 function renderCampos(focoK) {
@@ -1211,7 +1220,8 @@ function campoEd(c, i, n, padreK) {
     }
     case 'tabla': {
       const libres = !(c.filas && c.filas.length);
-      body = `<div class="fg"><label>Filas</label>
+      body = `<div class="fg">${chk('cuadricula', 'Ver como cuadrícula en PC y tablet (en el celular se ve en tarjetas)')}</div>
+        <div class="fg"><label>Filas</label>
           <div style="display:flex;gap:16px;flex-wrap:wrap">
             <label class="chk"><input type="radio" name="fm-${k}" data-k="${k}" data-prop="__modo" value="fijas" ${libres ? '' : 'checked'}> Filas fijas (una por cámara, equipo…)</label>
             <label class="chk"><input type="radio" name="fm-${k}" data-k="${k}" data-prop="__modo" value="libres" ${libres ? 'checked' : ''}> El operario agrega filas</label></div></div>
@@ -1225,7 +1235,8 @@ function campoEd(c, i, n, padreK) {
       const gs = c.ingredientes || [], previos = ED.esq.campos.slice(0, i).filter(x => x.tipo === 'opcion' && asegurarId(x));
       const ref = previos.find(x => x.id === c.campo_receta), ops = ref ? ref.opciones || [] : [];
       const gi = (g, prop, ph) => `<input class="in" data-k="${g._k}" data-prop="${prop}" value="${esc(g[prop] ?? '')}" placeholder="${ph}">`;
-      body = `<div class="grid4"><div class="fg"><label>Depósito</label>${inp('deposito', 'DC', 'text', 'style="text-transform:uppercase"')}</div>
+      body = `<div class="fg">${chk('cuadricula', 'Ver como cuadrícula en PC y tablet (en el celular se ve en tarjetas)')}</div>
+        <div class="grid4"><div class="fg"><label>Depósito</label>${inp('deposito', 'DC', 'text', 'style="text-transform:uppercase"')}</div>
           <div class="fg"><label>Unidad</label>${inp('unidad', 'kg')}</div>
           <div class="fg" style="grid-column:span 2"><label>La receta depende de</label><select class="in" data-k="${k}" data-prop="__mat_receta"><option value="">Nada: se piden siempre todas</option>
             ${previos.map(x => `<option value="${x.id}" ${x.id === c.campo_receta ? 'selected' : ''}>${esc(x.etiqueta)}</option>`).join('')}</select></div></div>
