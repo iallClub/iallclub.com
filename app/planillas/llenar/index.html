@@ -162,6 +162,30 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
 .md h3{font:600 19px var(--disp);margin:0 0 8px}
 .md .acts{display:grid;gap:10px;margin-top:16px}
 @media(min-width:600px){.ov{place-items:center}}
+/* vista en cuadrícula (2026-12-30) */
+body.ancho .wrap,body.ancho .top-in,body.ancho .bar-in,body.ancho .estado{max-width:1080px}
+.gw{overflow-x:auto;margin:0 -4px;padding:0 4px 2px}
+.gt{width:100%;border-collapse:collapse;font-size:15px;background:#fff}
+.gt th,.gt td{border:1px solid #C3CDC9;padding:7px 8px;text-align:left;vertical-align:middle}
+.gt thead th{background:var(--soft);font-weight:600;font-size:13px}
+.gt tbody th{font-weight:600;background:#FAFBFB}
+.gt input.in,.gt select.in,.gt textarea.in{min-height:44px;padding:8px 10px;font-size:16px;border-radius:9px}
+.gt select.in{text-overflow:ellipsis}
+.gt .num input{max-width:none;font-size:17px} .gt .num .u,.gt .calc .fx{display:none}
+.gt .calc output{min-width:0;font-size:17px;padding:8px 10px}
+.gt .opts{gap:5px} .gt .opt{min-height:44px;padding:6px 10px;font-size:14px;border-radius:9px} .gt .opt.chk{flex:1 1 100%}
+.gt .sub-f .f{border:0;padding:0;margin:0;box-shadow:none}
+.gt .msg{margin-top:5px}
+.gt td.err,.gt tr.err td.gq{background:var(--bad-bg)} .gt td.warn{background:var(--warn-bg)}
+.gt td.err,.gt tr.err{scroll-margin-top:110px}
+.gt .gs{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.gt .gb{display:flex;gap:5px;flex:none}
+.gt .bt{width:44px;height:44px;border:1.5px solid var(--line);border-radius:9px;background:#fff;font:600 22px/1 var(--disp);cursor:pointer;color:var(--acc-dk)}
+.gt .bt.on{background:var(--acc-dk);border-color:var(--acc-dk);color:#fff} .gt .bt.x{color:var(--bad)}
+.gt small{display:block;color:var(--muted);font-size:13px;font-weight:400} .gt small.w{color:var(--warn-ink);font-weight:600}
+.gt .in + .in{margin-top:6px}
+.pill.ok{background:var(--acc-bg);color:var(--acc-dk)} .pill.n{background:var(--soft);color:var(--muted)}
+.gres{font-size:14px;color:var(--muted);margin:12px 0} .gres b{display:block;color:var(--ink)}
 /* materias primas de depósito */
 .mi{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--soft);scroll-margin-top:90px}
 .mi.err{border-color:var(--bad);background:#fff;box-shadow:0 0 0 3px var(--bad-bg)}
@@ -223,7 +247,7 @@ input.in:focus,select.in:focus,textarea.in:focus{outline:none;border-color:var(-
        op: igual · distinto · alguno · mayor · menor · incluye · completo
        Si está en una sección, aplica a toda la sección.
    ============================================================ */
-const BUILD = '2026-12-28c';
+const BUILD = '2026-12-30a';
 const SUPA_URL = 'https://smldkvlmmzlgpxrtfesz.supabase.co';
 const SUPA_KEY = 'sb_publishable_HGeSd7TgEqn53VUrltY-Tg_OW_ERXQ8';
 
@@ -578,7 +602,7 @@ function actualizarCalculos() {
 }
 // aviso visual de fuera de rango: marco que titila y cartel; no impide guardar
 function pintarFueraCalc(o, c, p) {
-  const f = o.closest('.f'), msg = calcFuera(c, p);
+  const f = o.closest('.f, .gt td'), msg = calcFuera(c, p);
   o.classList.toggle('fuera', !!msg);
   if (!f) return;
   f.classList.toggle('warn', !!msg); f.classList.toggle('pulse', !!msg);
@@ -595,6 +619,32 @@ function pintarFueraCalc(o, c, p) {
    Se guarda:   datos[id] = [{ ingrediente, codigo, producto, marca, lote, vencimiento, cantidad, unidad, origen, fefo, destino }]
      origen: 'deposito' (descuenta stock) · 'manual' (lote no listado) · 'sin_lote'
    ============================================================ */
+/* ---------- vista en cuadrícula (campo con cuadricula:true) · 2026-12-30 ----------
+   Se decide al abrir la planilla: PC y tablet → tabla; celular → tarjetas (como siempre). */
+let VISTA_G = false;
+const MQ_G = window.matchMedia('(min-width:640px)');
+function medirVista() {
+  VISTA_G = MQ_G.matches;
+  document.body.classList.toggle('ancho', VISTA_G && ((PL && PL.esquema && PL.esquema.campos) || []).some(c => c.cuadricula));
+}
+const esG = c => !!(c && c.cuadricula && VISTA_G);
+// ¿path es una celda (columna) de una tabla en cuadrícula? El dato extra de un NC no es columna: va dentro de su celda
+function celdaG(path) {
+  const ps = path.split('.'); if (ps.length !== 3) return false;
+  const t = ((PL && PL.esquema && PL.esquema.campos) || []).find(c => c.id === ps[0]);
+  return !!(t && t.tipo === 'tabla' && esG(t) && (t.columnas || []).some(x => x.id === ps[2]));
+}
+const ANCHO_COL = { texto: 170, numero: 110, calculo: 110, fecha: 160, hora: 120, opcion: 170, multiple: 190, conforme_nc: 170, si_no: 120, lote: 140 };
+function tablaGHTML(c, path, filas) {
+  const libres = !(c.filas && c.filas.length), cols = c.columnas || [];
+  return `<div class="gw"><table class="gt"><thead><tr><th style="min-width:${libres ? 36 : 120}px">${libres ? 'N.º' : ''}</th>
+    ${cols.map(k => `<th style="min-width:${ANCHO_COL[k.tipo] || 140}px">${esc(k.etiqueta || k.id)}${k.unidad ? ` (${esc(k.unidad)})` : ''}${k.obligatorio ? '<span class="req">*</span>' : ''}</th>`).join('')}
+    ${libres && filas.length > 1 ? '<th style="width:60px"></th>' : ''}</tr></thead><tbody>
+    ${filas.map((fila, i) => `<tr><th scope="row">${esc(fila._fila || (i + 1))}</th>${cols.map(k => campoHTML(k, `${path}.${i}.${k.id}`)).join('')}
+      ${libres && filas.length > 1 ? `<td><button type="button" class="bt x" aria-label="Quitar fila ${i + 1}" onclick="quitarFila('${path}',${i})">×</button></td>` : ''}</tr>`).join('')}
+    </tbody></table></div>${libres ? `<button type="button" class="add" style="margin-top:10px" onclick="agregarFila('${path}')">+ Agregar fila</button>` : ''}`;
+}
+
 let DEPS = {};             // depósito → { fecha, lotes, nombre, local, error }
 let MX = null;             // ventana de lotes abierta
 const mNorm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -674,7 +724,9 @@ function mReasignar() {
   const cs = camposMat(PL);
   cs.forEach(c => mLotesDep(c).forEach(l => { libre[c.deposito + mClave(l)] = l.cantidad; }));
   const usar = (c, l, q) => { const k = c.deposito + mClave(l); libre[k] = m3((libre[k] || 0) - q); };
-  const filas = cs.flatMap(c => mFilas(c).map(f => ({ c, ...f })));
+  const todas = cs.flatMap(c => mFilas(c).map(f => ({ c, ...f })));
+  const enG = todas.filter(f => esG(f.c)), filas = todas.filter(f => !esG(f.c));
+  gAsignar(enG, libre, usar);
   filas.filter(f => f.st.man).forEach(f => (f.st.lotes || []).forEach(l => { if (!l.fuera) usar(f.c, l, l.cant); }));
   filas.filter(f => !f.st.man).forEach(f => {
     f.st.lotes = []; f.st.falta = 0;
@@ -694,7 +746,164 @@ function mReasignar() {
     f.st.noFefo = !!f.st.man && (f.st.lotes || []).some(u => !u.fuera && mCandidatos(f.c, f.def, f.def.elegir ? u.codigo : null).some(l =>
       !mVencido(l) && mUnidadOk(f.c, f.def, l) && mOrden(l, u) < 0 && (l.venc || '9999') < (u.venc || '9999') && (libre[f.c.deposito + mClave(l)] || 0) > 0.0005));
   });
+  gCerrar(enG, libre);
   return libre;
+}
+
+/* ---------- materias primas en cuadrícula: una línea por lote ----------
+   st.lin = [{ q, k }]  k: lote elegido (sin k = el sugerido por FEFO) · { q, fuera, lote, venc } = lote que no figura
+   De ahí salen st.cant y st.lotes, así que se guarda igual que en las tarjetas. */
+const gLin = st => st.lin && st.lin.length ? st.lin : (st.lin = [{ q: '' }]);
+const gUsable = (c, d, l) => !mVencido(l) && mUnidadOk(c, d, l);
+const gQ = ln => { const q = numero(String(ln.q ?? '').trim()); return q > 0 ? m3(q) : 0; };
+// en los que pueden ser productos distintos (neutros) no se sugiere hasta que el operario elige uno
+const gArtDe = (c, f) => { if (!f.def.elegir) return undefined; const as = mArticulos(c, f.def); if (as.length <= 1) return undefined; const x = gLin(f.st).find(n => n.l); return x ? x.l.codigo : null; };
+function gLibre(c, f, libre) {       // próximo lote por FEFO que esta materia prima todavía no usa
+  const art = gArtDe(c, f); if (art === null) return null;
+  const usados = gLin(f.st).map(n => n.l && mClave(n.l));
+  const cs = mCandidatos(c, f.def, art).filter(l => gUsable(c, f.def, l) && !usados.includes(mClave(l)));
+  return cs.find(l => (libre[c.deposito + mClave(l)] || 0) > 0.0005) || null;
+}
+function gAsignar(filas, libre, usar) {
+  const con = filas.filter(f => !f.def.sin_lote);
+  con.forEach(f => gLin(f.st).forEach(ln => {      // primero lo elegido a mano
+    ln.l = ln.k && !ln.fuera ? mLotesDep(f.c).find(l => mClave(l) === ln.k) || null : null;
+    if (ln.l && gQ(ln)) usar(f.c, ln.l, gQ(ln));
+  }));
+  con.forEach(f => gLin(f.st).forEach(ln => {      // después las sugerencias
+    if (ln.k || ln.fuera) return;
+    ln.l = gLibre(f.c, f, libre);
+    if (ln.l && gQ(ln)) usar(f.c, ln.l, gQ(ln));
+  }));
+}
+function gCerrar(filas, libre) {
+  filas.forEach(f => {
+    const { c, st, def } = f, ls = gLin(st); let total = 0;
+    st.lotes = []; st.falta = 0; st.man = true;
+    ls.forEach(ln => {
+      const q = gQ(ln); total = m3(total + q); ln.falta = 0; ln.nf = false;
+      if (def.sin_lote || ln.fuera) { if (ln.fuera && q) st.lotes.push({ codigo: null, producto: def.etiqueta, marca: null, lote: String(ln.lote || '').trim().toUpperCase(), venc: ln.venc || null, unidad: mUnidad(c, def), cant: q, fuera: true }); return; }
+      if (!ln.l) { ln.falta = q; st.falta = m3(st.falta + q); return; }
+      const l = ln.l;
+      ln.falta = m3(Math.min(q, Math.max(0, -(libre[c.deposito + mClave(l)] || 0)))); if (ln.falta <= 0.0005) ln.falta = 0;
+      st.falta = m3(st.falta + ln.falta);
+      ln.nf = mCandidatos(c, def, def.elegir ? l.codigo : null).some(o => gUsable(c, def, o) && mOrden(o, l) < 0 && (o.venc || '9999') < (l.venc || '9999') && (libre[c.deposito + mClave(o)] || 0) > 0.0005);
+      if (q) st.lotes.push({ codigo: l.codigo, producto: l.producto, marca: l.marca || null, lote: l.lote, venc: l.venc || null, unidad: l.unidad, cant: q, nf: ln.nf });
+    });
+    st.noFefo = ls.some(ln => ln.nf && gQ(ln));
+    st.cant = total ? String(total).replace('.', ',') : '';
+  });
+}
+function gEstadoHTML(c, f, ln, j) {
+  const u = esc(mUnidad(c, f.def)), t = String(ln.q ?? '').trim(), e = ERRS[`${c.id}.${f.k}.${j}`];
+  const p = (cl, x) => `<span class="pill ${cl}">${x}</span>`;
+  const est = t && !gQ(ln) ? p('b', 'Número inválido') : f.def.sin_lote ? p('n', 'Sin lote') : ln.fuera ? p('w', 'No descuenta')
+    : !ln.l ? (gArtDe(c, f) === null ? p('n', 'Elegí cuál usaste') : ln.k ? p('b', 'Ese lote ya no está') : p('b', 'Sin lotes'))
+    : ln.falta ? p('b', `Faltan ${mNum(ln.falta)} ${u}`) : ln.nf ? p('w', 'Vence otro antes') : p('ok', 'Sugerido');
+  return est + (e ? `<div class="msg e">${esc(e)}</div>` : '');
+}
+function gOpciones(c, f, ln) {
+  const otros = gLin(f.st).filter(n => n !== ln && n.l).map(n => mClave(n.l)), sel = ln.fuera ? '__m' : ln.l ? mClave(ln.l) : '';
+  const cs = mCandidatos(c, f.def, null).filter(l => mUnidadOk(c, f.def, l) && !otros.includes(mClave(l)));
+  if (ln.l && !cs.some(l => mClave(l) === sel)) cs.unshift(ln.l);
+  const op = l => `<option value="${esc(mClave(l))}" ${mClave(l) === sel ? 'selected' : ''} ${mVencido(l) ? 'disabled' : ''}>${esc(l.lote || 's/lote')} (${mNum(l.cantidad)} ${esc(l.unidad)}) · ${mFecha(l.venc)}${mVencido(l) ? ' · VENCIDO' : ''}</option>`;
+  const g = new Map(); cs.forEach(l => { const n = l.producto + (l.marca ? ' · ' + l.marca : ''); if (!g.has(n)) g.set(n, []); g.get(n).push(l); });
+  return (sel ? '' : `<option value="" selected>${cs.some(l => !mVencido(l)) ? '¿Cuál usaste?' : 'No hay lotes en el depósito'}</option>`)
+    + (g.size > 1 ? [...g].map(([n, ls]) => `<optgroup label="${esc(n)}">${ls.map(op).join('')}</optgroup>`).join('') : cs.map(op).join(''))
+    + `<option value="__m" ${sel === '__m' ? 'selected' : ''}>Otro lote que no figura…</option>`;
+}
+const gVencTxt = ln => ln.l ? mFecha(ln.l.venc) : '—';
+function gFilaHTML(c, f) {
+  const { st, def, k } = f, ls = gLin(st), a = `'${c.id}','${k}'`, n = esc(def.etiqueta), eF = ERRS[`${c.id}.${k}`];
+  const cand = def.sin_lote ? [] : mCandidatos(c, def, null), malU = cand.find(l => !mUnidadOk(c, def, l));
+  const tinas = f.extra && c.tabla_destino ? [...new Set((VAL[c.tabla_destino] || []).map(r => r[c.columna_destino]).filter(Boolean))] : [];
+  return ls.map((ln, j) => `<tr class="${eF || ERRS[`${c.id}.${k}.${j}`] ? 'err' : ''}" id="g-${c.id}-${k}-${j}">
+    ${j ? '' : `<th scope="row" rowspan="${ls.length}">${n}<small id="gt-${c.id}-${k}"></small>
+      ${malU ? `<small class="w">${esc(malU.producto)} está en stock en «${esc(malU.unidad || 'sin unidad')}» y acá se carga en ${esc(mUnidad(c, def))}: corregir en Stock MP.</small>` : ''}
+      ${tinas.length > 1 ? `<select class="in" aria-label="Tina" onchange="mTina(${a},this.value)"><option value="">Todas las tinas</option>${tinas.map(t => `<option ${t === st.destino ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}
+      ${f.extra ? `<button type="button" class="rm" style="padding-left:0" onclick="mQuitar(${a})">Quitar</button>` : ''}${eF ? `<div class="msg e">${esc(eF)}</div>` : ''}</th>`}
+    <td class="gq"><div class="num"><input class="in" type="text" inputmode="decimal" placeholder="0" value="${esc(ln.q ?? '')}" aria-label="Cantidad de ${n}, línea ${j + 1}" oninput="gCant(${a},${j},this.value)"></div></td>
+    <td>${def.sin_lote ? '—' : `<select class="in" aria-label="Lote de ${n}, línea ${j + 1}" onchange="gLote(${a},${j},this.value)">${gOpciones(c, f, ln)}</select>
+      ${ln.fuera ? `<input class="in" placeholder="N.º de lote" autocapitalize="characters" aria-label="Número de lote de ${n}" value="${esc(ln.lote || '')}" oninput="gFuera(${a},${j},'lote',this.value)">` : ''}`}</td>
+    <td class="gv">${def.sin_lote ? '—' : ln.fuera ? `<input class="in" type="date" aria-label="Vencimiento de ${n}" value="${esc(ln.venc || '')}" onchange="gFuera(${a},${j},'venc',this.value)">` : gVencTxt(ln)}</td>
+    <td><div class="gs"><div class="ge">${gEstadoHTML(c, f, ln, j)}</div><div class="gb">${j ? `<button type="button" class="bt x" aria-label="Quitar línea ${j + 1} de ${n}" onclick="gQuitar(${a},${j})">×</button>` : ''}
+      ${def.sin_lote ? '' : `<button type="button" class="bt mas" aria-label="Agregar otro lote de ${n}" title="Agregar otro lote" onclick="gMas(${a},${j})">+</button>`}</div></div></td></tr>`).join('');
+}
+function gTablaHTML(c) {
+  const fs = mFilas(c), us = [...new Set(fs.map(f => mUnidad(c, f.def)).filter(Boolean))], u = us.length === 1 ? ` (${esc(us[0])})` : '';
+  setTimeout(() => gPintar(c), 0);
+  return fs.length ? `<div class="gw"><table class="gt"><thead><tr><th style="min-width:130px;width:20%">Materia prima</th><th style="min-width:110px;width:14%">Cantidad${u}</th><th style="min-width:190px">Lote</th><th style="min-width:105px;width:14%">Vencimiento</th><th style="min-width:215px;width:25%">FEFO</th></tr></thead>
+    <tbody>${fs.map(f => gFilaHTML(c, f)).join('')}</tbody></table></div><div class="gres" id="gr-${c.id}"></div>` : '';
+}
+// actualiza estados, vencimientos y resumen sin redibujar lo que se está escribiendo
+function gPintar(c) {
+  if (!document.getElementById('w-' + c.id)) return;
+  const libre = mReasignar(), res = [];
+  mFilas(c).forEach(f => {
+    const ls = gLin(f.st), u = mUnidad(c, f.def);
+    ls.forEach((ln, j) => {
+      const tr = document.getElementById(`g-${c.id}-${f.k}-${j}`); if (!tr) return;
+      tr.classList.toggle('err', !!(ERRS[`${c.id}.${f.k}`] || ERRS[`${c.id}.${f.k}.${j}`]));
+      tr.querySelector('.ge').innerHTML = gEstadoHTML(c, f, ln, j);
+      const m = tr.querySelector('.mas'), s = tr.querySelector('select[aria-label^="Lote"]');
+      if (m) { m.style.display = (j === ls.length - 1 || ln.falta) && !(!ln.l && !ln.fuera && gArtDe(c, f) === null) ? '' : 'none'; m.classList.toggle('on', !!ln.falta); }
+      if (!ln.fuera && !f.def.sin_lote) { tr.querySelector('.gv').textContent = gVencTxt(ln); if (s) s.innerHTML = gOpciones(c, f, ln); }
+    });
+    const t = document.getElementById(`gt-${c.id}-${f.k}`); if (t) t.textContent = ls.filter(gQ).length > 1 ? `Total: ${f.st.cant} ${u}` : '';
+    const ok = ls.filter(ln => ln.l && gQ(ln));
+    if (f.st.falta) res.push(`${esc(f.def.etiqueta)}: <span style="color:var(--bad)">falta completar con otro lote</span>`);
+    else if (ok.length) res.push(`${esc(f.def.etiqueta)}: ${ok.map(ln => `${esc(ln.l.lote || 's/lote')} −${mNum(gQ(ln))} ${esc(ln.l.unidad || u)} (quedan ${mNum(Math.max(0, libre[c.deposito + mClave(ln.l)] || 0))})`).join(' · ')}`);
+  });
+  const r = document.getElementById('gr-' + c.id);
+  if (r) r.innerHTML = res.length ? `<b>Al guardar se descuenta de ${esc((DEPS[c.deposito] || {}).nombre || 'depósito ' + c.deposito)}</b>${res.join('<br>')}` : '';
+}
+const gLimpiar = (id, k) => Object.keys(ERRS).filter(e => e === `${id}.${k}` || e.startsWith(`${id}.${k}.`)).forEach(e => delete ERRS[e]);
+function gFoco(id, k, j, sel) { const x = document.querySelector(`#g-${CSS.escape(id)}-${CSS.escape(k)}-${j} ${sel}`); if (x) x.focus(); }
+function gCant(id, k, j, v) { gLin(mFila(id, k).st)[j].q = v; gLimpiar(id, k); mPintarLotes(); }
+function gFuera(id, k, j, p, v) { gLin(mFila(id, k).st)[j][p] = v; gLimpiar(id, k); mPintarLotes(); }
+function gLote(id, k, j, v) {
+  const ln = gLin(mFila(id, k).st)[j];
+  ln.fuera = v === '__m'; ln.k = ln.fuera ? null : v || null; ln.l = null;
+  gLimpiar(id, k); rerender(id); gFoco(id, k, j, ln.fuera ? 'input[placeholder^="N.º"]' : 'select');
+}
+function gQuitar(id, k, j) { gLin(mFila(id, k).st).splice(j, 1); gLimpiar(id, k); rerender(id); gFoco(id, k, j - 1, 'input'); }
+// "+": si el lote no alcanza, deja en esta línea lo que hay y pasa el resto a otra con el próximo a vencer
+function gMas(id, k, j) {
+  const c = mCampo(id), f = mFila(id, k), ls = gLin(f.st), libre = mReasignar(), ln = ls[j], q = gQ(ln), falta = ln.falta || 0;
+  const l = gLibre(c, f, libre), nueva = l ? { q: '', k: mClave(l) } : { q: '', fuera: true, lote: '', venc: '' };
+  const n = x => String(m3(x)).replace('.', ',');
+  if (falta) nueva.q = n(falta);
+  if (!ln.fuera && ln.l && !ln.k) ln.k = mClave(ln.l);        // fija el lote de esta línea para que no cambie solo
+  let foco = j + 1;
+  if (falta && q - falta <= 0.0005) { ls[j] = nueva; foco = j; }   // de este lote no queda nada: se reemplaza
+  else { if (falta) ln.q = n(q - falta); ls.splice(j + 1, 0, nueva); }
+  gLimpiar(id, k); rerender(id); gFoco(id, k, foco, nueva.fuera ? 'input[placeholder^="N.º"]' : 'input');
+}
+function gValidar(c, errs) {
+  mReasignar();
+  const fs = mFilas(c), malos = () => Object.keys(errs).some(e => e.startsWith(c.id + '.')); let usadas = 0;
+  fs.forEach(f => {
+    const p = `${c.id}.${f.k}`; let con = 0;
+    gLin(f.st).forEach((ln, j) => {
+      const t = String(ln.q ?? '').trim(), e = m => { errs[`${p}.${j}`] = m; };
+      if (!t) { if (ln.fuera && (ln.lote || ln.venc)) { con++; e('Falta la cantidad'); } return; }
+      con++;
+      if (!gQ(ln)) return e('Ingresá un número mayor que cero');
+      usadas++;
+      if (f.def.sin_lote) return;
+      if (ln.fuera) {
+        if (!String(ln.lote || '').trim()) return e('Falta el número de lote');
+        if (!ln.venc) return e('Falta el vencimiento');
+        if (ln.venc < mHoy()) return e('Lote vencido: no se puede usar');
+        return;
+      }
+      if (!ln.l) return e('Elegí el lote que usaste');
+      if (mVencido(ln.l)) return e('Lote vencido: no se puede usar');
+      if (ln.falta) e('Tocá + para sumar otro lote');
+    });
+    if (f.extra && !con) errs[p] = 'Cargá la cantidad o tocá «Quitar»';
+  });
+  if (c.obligatorio && !usadas && !malos()) errs[c.id] = 'Cargá al menos una materia prima';
 }
 
 function mLotesHTML(c, f) {
@@ -735,14 +944,14 @@ function materialesHTML(c) {
   const av = !d ? '<div class="ml sug">Buscando los lotes del depósito…</div>'
     : d.error ? `<div class="alert">No se pudieron leer los lotes del depósito (${esc(d.error)}). Podés cargar los lotes a mano.</div>`
     : d.local ? `<div class="alert">Sin señal: se usan los lotes guardados el ${esc(fmtDT(new Date(d.fecha)))}.</div>` : '';
-  return av + ((c.ingredientes || []).length ? '<div class="help" style="margin:0 0 10px">Lo que no usaste, dejalo vacío.</div>' : '') + mFilas(c).map(f => mFilaHTML(c, f)).join('')
+  return av + ((c.ingredientes || []).length ? '<div class="help" style="margin:0 0 10px">Lo que no usaste, dejalo vacío.</div>' : '') + (esG(c) ? gTablaHTML(c) : mFilas(c).map(f => mFilaHTML(c, f)).join(''))
     + (c.agregar_otros ? `<button type="button" class="add" onclick="mAgregar('${c.id}')">+ Agregar ${(c.ingredientes || []).length ? 'otra materia prima' : 'del depósito'}</button>` : '');
 }
 const mCampo = id => (PL.esquema.campos || []).find(c => c.id === id);
 const mFila = (id, k) => mFilas(mCampo(id)).find(f => f.k === k);
 function mPintarLotes() {   // solo los lotes: no toca el número que se está escribiendo
   mReasignar();
-  camposMat(PL).forEach(c => mFilas(c).forEach(f => { const el = document.getElementById(`ml-${c.id}-${f.k}`); if (el) el.innerHTML = mLotesHTML(c, f); }));
+  camposMat(PL).forEach(c => esG(c) ? gPintar(c) : mFilas(c).forEach(f => { const el = document.getElementById(`ml-${c.id}-${f.k}`); if (el) el.innerHTML = mLotesHTML(c, f); }));
 }
 function mCant(id, k, v) {
   const f = mFila(id, k); f.st.cant = v; f.st.man = false;
@@ -812,7 +1021,8 @@ function mAceptar() {
     lotes.push({ codigo: null, producto: MX.man.prod.trim() || f.def.etiqueta, marca: null, lote: MX.man.lote.trim().toUpperCase(), venc: MX.man.venc, unidad: f ? mUnidad(c, f.def) : '', cant: m3(q), fuera: true });
   } else if (MX.man.lote.trim()) return err('Lote no listado: falta la cantidad');
   if (!lotes.length) return err('Poné la cantidad de al menos un lote');
-  const poner = (st, ls) => { Object.assign(st, { lotes: ls, man: true, falta: 0, cant: String(m3(ls.reduce((s, l) => s + l.cant, 0))).replace('.', ',') }); };
+  const poner = (st, ls) => { Object.assign(st, { lotes: ls, man: true, falta: 0, cant: String(m3(ls.reduce((s, l) => s + l.cant, 0))).replace('.', ',') });
+    if (esG(c)) st.lin = ls.map(l => ({ q: String(l.cant).replace('.', ','), ...(l.fuera ? { fuera: true, lote: l.lote, venc: l.venc } : { k: mClave(l) }) })); };
   if (f) { poner(f.st, lotes); delete ERRS[`${MX.id}.${MX.k}`]; }
   else {                    // una fila nueva por artículo
     const g = {}; lotes.forEach(l => (g[l.codigo || 'x' + l.producto] = g[l.codigo || 'x' + l.producto] || []).push(l));
@@ -826,6 +1036,7 @@ function mSugerencia() { const f = mFila(MX.id, MX.k), id = MX.id; f.st.man = fa
 /* ---------- validar y guardar ---------- */
 function validarMateriales(c, errs) {
   if (mSinReceta(c)) { errs[c.id] = 'Falta elegir la base'; return; }
+  if (esG(c)) return gValidar(c, errs);
   mReasignar();
   const fs = mFilas(c); let usadas = 0;
   fs.forEach(f => {
@@ -846,7 +1057,7 @@ function datosMateriales(c) {
     if (!(q > 0)) return;
     if (f.def.sin_lote) return out.push({ ...base, cantidad: q, unidad: u, origen: 'sin_lote' });
     (f.st.lotes || []).forEach(l => out.push({ ...base, codigo: l.codigo, producto: l.producto, marca: l.marca, lote: l.lote, vencimiento: l.venc, cantidad: l.cant,
-      unidad: l.unidad || u, origen: l.fuera ? 'manual' : 'deposito', deposito: c.deposito, fefo: l.fuera ? null : !f.st.noFefo, ...(f.st.destino ? { destino: f.st.destino } : {}) }));
+      unidad: l.unidad || u, origen: l.fuera ? 'manual' : 'deposito', deposito: c.deposito, fefo: l.fuera ? null : !(l.nf ?? f.st.noFefo), ...(f.st.destino ? { destino: f.st.destino } : {}) }));
   });
   return out;
 }
@@ -1119,6 +1330,7 @@ async function verificarClave(id) {
    3. FORMULARIO
    ============================================================ */
 function iniciarFormulario() {
+  medirVista();
   VAL = {}; ERRS = {}; WARNS = {}; FECHA_MANUAL = null; TURNO_MANUAL = null; PASO = 0; FIRMA_TR = [];
   // tablas con filas fijas: una fila por etiqueta; tablas libres: una fila vacía
   recorrer(PL.esquema.campos, (c) => {
@@ -1177,7 +1389,7 @@ function irPaso(d) {
     const n = contarErrores(errs);
     if (n) {
       renderCampos();
-      const f = document.querySelector('.mi.err, .gi.err') || document.querySelector('.f.err'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const f = document.querySelector('.mi.err, .gi.err, .gt .err') || document.querySelector('.f.err'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return alerta('Faltan datos', n === 1 ? 'Hay 1 dato para completar en este paso (marcado en rojo).' : `Hay ${n} datos para completar en este paso (marcados en rojo).`);
     }
   }
@@ -1221,6 +1433,7 @@ function campoHTML(c, path) {
   const cls = ERRS[path] ? ' err' : ((WARNS[path] || cf) ? ' warn' + (cf ? ' pulse' : '') : '');
   const msg = ERRS[path] ? `<div class="msg e">${esc(ERRS[path])}</div>`
     : (WARNS[path] ? `<div class="msg w">${esc(WARNS[path])}</div>` : (cf ? `<div class="msg w calc-w">${esc(cf)}</div>` : ''));
+  if (celdaG(path)) return `<td class="${cls.trim()}" id="w-${path}">${controlHTML(c, path).replace(/<(input|select|textarea) class="in"/, `<$1 class="in" aria-label="${esc(c.etiqueta || c.id).replace(/\$/g, '$$$$')}"`)}${msg}</td>`;
   return `<div class="f${cls}" id="w-${path}">
     <span class="lb">${esc(c.etiqueta || c.id)}${c.obligatorio ? '<span class="req">*</span>' : ''}</span>
     ${c.ayuda ? `<div class="help">${esc(c.ayuda)}</div>` : ''}
@@ -1250,7 +1463,7 @@ function controlHTML(c, path) {
         `<button type="button" class="opt ${v === k ? 'on' : ''}" onclick="elegir('${path}','${k}')">${t}</button>`).join('')}</div>`;
     case 'opcion': {
       const os = c.opciones || [];
-      if (os.length > 5) return `<select class="in" data-p="${path}"><option value="">Elegí una opción…</option>
+      if (os.length > 5 || celdaG(path)) return `<select class="in" data-p="${path}"><option value="">Elegí una opción…</option>
         ${os.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
       return `<div class="opts">${os.map((o, i) =>
         `<button type="button" class="opt ${o === v ? 'on' : ''}" onclick="elegirIdx('${path}',${i})">${esc(o)}</button>`).join('')}</div>`;
@@ -1269,6 +1482,7 @@ function controlHTML(c, path) {
     case 'tabla': {
       const filas = Array.isArray(v) ? v : [];
       const libres = !(c.filas && c.filas.length);
+      if (esG(c)) return tablaGHTML(c, path, filas);
       return filas.map((fila, i) => `<div class="row">
           <div class="row-h"><b>${esc(fila._fila || ('Fila ' + (i + 1)))}</b>
             ${libres && filas.length > 1 ? `<button type="button" class="rm" onclick="quitarFila('${path}',${i})">Quitar</button>` : ''}</div>
@@ -1478,7 +1692,7 @@ function guardar() {
   }
   renderCampos();
   if (nErr) {
-    const primero = document.querySelector('.mi.err, .gi.err') || document.querySelector('.f.err');
+    const primero = document.querySelector('.mi.err, .gi.err, .gt .err') || document.querySelector('.f.err');
     if (primero) primero.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return alerta(PREVIEW ? 'Vista previa · faltan datos' : 'Faltan datos', nErr === 1 ? 'Hay 1 dato para completar o corregir (marcado en rojo).' : `Hay ${nErr} datos para completar o corregir (marcados en rojo).`);
   }
@@ -1655,9 +1869,16 @@ function previewPlanilla(pl, cli) {
     else VAL[c.id] = prev.length && !prev[0]._fila ? prev : [{}];
   });
   const y = window.scrollY;
+  medirVista();
   renderFormulario();
   window.scrollTo(0, y);
 }
+// vista previa: al agrandar o achicar el recuadro pasa de tarjetas a cuadrícula
+MQ_G.addEventListener('change', () => {
+  if (!PREVIEW || !PL) return;
+  camposMat(PL).forEach(c => { VAL[c.id] = { f: {}, x: [] }; });
+  ERRS = {}; WARNS = {}; medirVista(); renderFormulario();
+});
 
 /* ============================================================
    DEMO (?demo=1) — operario "Operario Demo", clave demo1234
